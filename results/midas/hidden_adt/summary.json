@@ -1,0 +1,25 @@
+{
+  "hidden_donors": [
+    "donorA",
+    "donorB"
+  ],
+  "n_test_groups": 34,
+  "n_train_groups": 69,
+  "epochs": 200,
+  "summary": {
+    "pearson_delta": {
+      "MIDAS": 0.3069,
+      "MIDAS_tt": 0.1321,
+      "NoChange": NaN,
+      "OtherMean": -0.0666,
+      "Ridge": 0.0158
+    },
+    "mse_top20": {
+      "MIDAS": 0.5941,
+      "MIDAS_tt": 0.2298,
+      "NoChange": 0.3504,
+      "OtherMean": 0.4052,
+      "Ridge": 0.3562
+    }
+  }
+}

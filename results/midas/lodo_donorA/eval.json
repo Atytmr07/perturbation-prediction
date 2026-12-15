@@ -1,0 +1,93 @@
+{
+  "probes": {
+    "c->assay": {
+      "balanced_acc": 1.0,
+      "chance": 0.5
+    },
+    "c->donor": {
+      "balanced_acc": 0.473,
+      "chance": 0.167
+    },
+    "c->day": {
+      "balanced_acc": 0.24,
+      "chance": 0.25
+    },
+    "c->celltype": {
+      "balanced_acc": 0.802,
+      "chance": 0.125
+    },
+    "u->assay": {
+      "balanced_acc": 1.0,
+      "chance": 0.5
+    },
+    "u->day": {
+      "balanced_acc": 0.25,
+      "chance": 0.25
+    }
+  },
+  "day_probe_by_celltype": [
+    {
+      "celltype": "B",
+      "n": 593,
+      "balanced_acc": 0.298,
+      "chance": 0.25
+    },
+    {
+      "celltype": "CD4 T",
+      "n": 1586,
+      "balanced_acc": 0.253,
+      "chance": 0.25
+    },
+    {
+      "celltype": "CD8 T",
+      "n": 1360,
+      "balanced_acc": 0.261,
+      "chance": 0.25
+    },
+    {
+      "celltype": "Mono",
+      "n": 1303,
+      "balanced_acc": 0.381,
+      "chance": 0.25
+    },
+    {
+      "celltype": "NK",
+      "n": 796,
+      "balanced_acc": 0.304,
+      "chance": 0.25
+    },
+    {
+      "celltype": "Other T",
+      "n": 493,
+      "balanced_acc": 0.23,
+      "chance": 0.25
+    }
+  ],
+  "alignment": {
+    "celltype_agreement": 0.846,
+    "celltype_chance": 0.219,
+    "donor_agreement": 0.379,
+    "donor_chance": 0.184,
+    "day_agreement": 0.274,
+    "day_chance": 0.252,
+    "asap_neighbour_fraction": 0.903,
+    "asap_global_fraction": 0.5
+  },
+  "translation": {
+    "rna_to_atac": {
+      "n_groups": 119,
+      "pearson_raw_mean": 0.926,
+      "pearson_delta_translated_mean": 0.012,
+      "pearson_delta_pertmean_mean": 0.002,
+      "pearson_delta_translated_top_mean": 0.019,
+      "pearson_delta_pertmean_top_mean": 0.008,
+      "n_delta": 79
+    },
+    "rna_to_adt": {
+      "pearson_raw_mean": 0.989,
+      "pearson_delta_translated_mean": 0.504,
+      "pearson_delta_pertmean_mean": 0.03,
+      "n_delta": 85
+    }
+  }
+}

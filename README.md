@@ -1,6 +1,10 @@
 # perturbation-prediction
 
-Donor-aware multimodal single-cell perturbation response prediction: predict how a **previously unseen donor** responds to a perturbation in several modalities (RNA, ATAC, surface protein), using only that donor's untreated cells. Evaluation is leave-one-donor-out against a `PerturbationMean` baseline.
+Predicting single-cell perturbation response in **omic layers that were not measured for that perturbation**.
+
+Laboratories measure RNA broadly and surface protein or chromatin accessibility only for a subset of conditions. Existing work does not cover this case: perturbation models operate on RNA alone, multi-omic perturbation models require every layer in the same cell, and integration methods impute unmeasured layers without modelling perturbation. The main task here is to hide the protein or ATAC measurements of whole perturbation groups and predict them, under a protocol in which the hidden groups never enter preprocessing.
+
+The planned method extends MIDAS (He et al. 2024) with a basal-state / perturbation decomposition, a set-transformer module in the latent space, and a delta-consistency loss. Everything is scored with delta metrics against `PerturbationMean`, a ridge regression from RNA change to the hidden layer's change, and `NoChange`.
 
 Results so far: [RESULTS.md](RESULTS.md) · COVID baseline table: [results/LEADERBOARD.md](results/LEADERBOARD.md)
 
@@ -12,6 +16,7 @@ Results so far: [RESULTS.md](RESULTS.md) · COVID baseline table: [results/LEADE
 | `scripts/covid/` | COVID vaccine data (Zhang et al. 2023, Zenodo 7555405): download, inspect and convert Seurat `.rds` without R, LODO baselines |
 | `scripts/multipert/` | MultiPert: original run, rescoring, COVID LODO, attention check, variants, unseen-knockout test |
 | `scripts/cellflow/` | CellFlow: LODO on synthetic data, seed / setting sweep, aggregation |
+| `scripts/midas/` | MIDAS mosaic integration of the COVID data, cross-modal evaluation, latent baselines, hidden-ADT test |
 | `scripts/run_benchmark.py`, `scripts/download_data.py` | pertbench on public perturbation datasets (scPerturb) |
 | `results/` | Summary tables |
 | `tests/` | pytest |
@@ -49,6 +54,14 @@ uv pip install --python .venv-cellflow -e external/cellflow requests pytest
 .venv-cellflow/Scripts/python scripts/cellflow/01_synthetic_lodo.py --iterations 50000 --lr 5e-4
 bash scripts/cellflow/02_sweep.sh 0 6
 .venv-cellflow/Scripts/python scripts/cellflow/03_aggregate.py
+
+# MIDAS: build the MuData, train, evaluate, then the hidden-ADT test
+.venv-midas/Scripts/python scripts/midas/prepare_mudata.py
+.venv-midas/Scripts/python scripts/midas/train_midas.py
+.venv-midas/Scripts/python scripts/midas/evaluate_midas.py
+.venv-midas/Scripts/python scripts/midas/hidden_adt_test.py
 ```
 
-Rule: the held-out donor never enters preprocessing. Feature selection, scaling and PCA are fit on training donors only.
+See [scripts/midas/README.md](scripts/midas/README.md) for the MIDAS environment.
+
+Rule: held-out data never enters preprocessing. Feature selection, scaling and PCA are fit on the training part of each fold only. Integration methods are given the assay as batch, never the donor.

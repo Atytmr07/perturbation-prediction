@@ -1,0 +1,6 @@
+{
+  "epochs": 350,
+  "train_min": 141.66705478429793,
+  "seed": 0,
+  "mudata": "data/midas/lodo_donorA.h5mu"
+}

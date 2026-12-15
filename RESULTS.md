@@ -1,6 +1,8 @@
 # Results
 
-Question: can we predict a **multimodal** perturbation response in a **completely unseen donor** from that donor's untreated cells? All evaluations are leave-one-donor-out (or leave-one-perturbation-out where stated), use delta metrics on pseudobulk means, and compare against `PerturbationMean` (the mean change of the training donors / perturbations).
+Question: can the perturbation response be predicted in an **omic layer that was not measured for that perturbation**? Sections 1-3 cover the earlier donor-generalisation framing and the method surveys that led here; section 4 is the current task.
+
+All evaluations use delta metrics on pseudobulk means and compare against `PerturbationMean` (the mean change of the other groups). Held-out data never enters preprocessing.
 
 Metrics: `pearson_delta` (correlation of predicted vs true change, higher is better), `mse_top20` (error on the 20 most changed features, lower is better), and MMD / energy distance between predicted and true cells (lower is better).
 
@@ -53,6 +55,28 @@ Findings:
 Takeaway:
 - On data the size of the COVID set, CellFlow should not be expected to beat a donor-aware linear baseline on mean profiles. ContextRidge has to be reported next to it.
 - CellFlow is still the most suitable base model for this project: it is the only one that is donor-aware and predicts cell distributions.
+
+## 4. MIDAS (He et al. 2024) on the COVID data
+
+Mosaic integration of CITE-seq (RNA + ADT) and ASAP-seq (ATAC + ADT), where the two assays measure different cells of the same samples and share a 166-protein panel. The MIDAS batch is the assay; donor and day are never given as batch. Scripts: `scripts/midas/`.
+
+**Integration works.** On the donor-A fold the shared latent aligns the two assays (90.3% of CITE cells have an ASAP cell among their neighbours, against 50% expected) and keeps cell type (84.6% label agreement, chance 21.9%) without encoding the day (27.4%, chance 25.2%).
+
+**Translation keeps the profile but loses the change.** Predicting ADT from RNA gives a raw correlation of 0.989, but the correlation of the predicted *change* with the true change is 0.504; for ATAC it is 0.926 raw and 0.012 on the change. A model can reproduce the profile almost perfectly and still carry none of the perturbation effect. This is the observation the delta-consistency loss is meant to address.
+
+**Hidden-ADT test** (`scripts/midas/hidden_adt_test.py`): the ADT of 34 of 103 donor x day x cell-type groups is hidden, MIDAS is trained on the rest and asked to predict it. Vaccination groups of two donors are held out.
+
+| Model | pearson_delta | mse_top20 |
+|---|---|---|
+| MIDAS | **0.307** | 0.594 |
+| MIDAS, train-time hiding | 0.132 | 0.230 |
+| Ridge, RNA delta to ADT delta | 0.016 | 0.356 |
+| OtherMean | -0.067 | 0.405 |
+| NoChange | - | **0.350** |
+
+MIDAS is the only model that carries the direction of the change (0.307 against ~0 for every baseline), but no model beats `NoChange` on magnitude. The vaccination effect in this dataset is small, so the decisive test has to be run on data with a stronger effect.
+
+**Latent baselines** on the same fold confirm the ceiling: a latent-space shift reaches pearson_delta 0.088 on RNA, 0.044 on ATAC and -0.041 on ADT.
 
 ## Limitations
 

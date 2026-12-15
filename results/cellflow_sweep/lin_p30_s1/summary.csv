@@ -1,0 +1,16 @@
+modality,model,pearson_delta,mse_top20,direction_acc_top20,mmd,energy
+atac,CellFlow,0.86,0.458,0.96,0.314,2.529
+atac,ContextRidge,0.866,0.369,0.944,,
+atac,NoChange,,2.674,0.0,0.952,10.329
+atac,PCAOracle,0.963,0.009,0.997,,
+atac,PerturbationMean,0.856,0.353,0.937,,
+protein,CellFlow,0.799,0.502,0.709,0.314,2.529
+protein,ContextRidge,0.87,0.335,0.761,,
+protein,NoChange,,2.704,0.0,0.952,10.329
+protein,PCAOracle,0.858,0.117,0.797,,
+protein,PerturbationMean,0.859,0.325,0.741,,
+rna,CellFlow,0.78,1.495,0.955,0.314,2.529
+rna,ContextRidge,0.912,1.05,0.967,,
+rna,NoChange,,10.44,0.0,0.952,10.329
+rna,PCAOracle,0.831,0.181,0.976,,
+rna,PerturbationMean,0.907,0.97,0.962,,

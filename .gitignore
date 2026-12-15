@@ -1,6 +1,7 @@
 .venv/
 data/*.h5ad
 data/*.h5mu
+data/**/*.h5mu
 data/*.part
 results/**/per_condition.csv
 __pycache__/
@@ -38,3 +39,19 @@ data/gears_thp1/
 data/go_essential_*.csv
 results/cellflow_smoke/
 results/cellflow_sweep/*/folds/
+# separate git dir of the private notes repository
+.git-notes/
+# MIDAS runs: keep only the small summary tables
+results/midas/**/*.npy
+results/midas/**/*.pt
+results/midas/**/*.pkl
+results/midas/**/ckpt/
+results/midas/**/model/
+results/midas/**/features.json
+results/midas/**/trans_index.json
+results/midas/smoke/
+results/midas/smoke_lodo/
+results/midas/hidden_adt_smoke/
+# report tooling lives in the private notes repository
+scripts/md2pdf.js
+scripts/md2tex.py
