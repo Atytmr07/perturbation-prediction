@@ -66,15 +66,19 @@ Mosaic integration of CITE-seq (RNA + ADT) and ASAP-seq (ATAC + ADT), where the 
 
 **Hidden-ADT test** (`scripts/midas/hidden_adt_test.py`): the ADT of 34 of 103 donor x day x cell-type groups is hidden, MIDAS is trained on the rest and asked to predict it. Vaccination groups of two donors are held out.
 
+Scored on the 24 of those groups for which every model produced a value, so that the comparison is like for like:
+
 | Model | pearson_delta | mse_top20 |
 |---|---|---|
-| MIDAS | **0.307** | 0.594 |
-| MIDAS, train-time hiding | 0.132 | 0.230 |
-| Ridge, RNA delta to ADT delta | 0.016 | 0.356 |
-| OtherMean | -0.067 | 0.405 |
-| NoChange | - | **0.350** |
+| MIDAS | **0.30** | 0.526 |
+| MIDAS, train-time hiding | 0.13 | **0.230** |
+| Ridge, RNA delta to ADT delta | 0.01 | 0.255 |
+| OtherMean | -0.10 | 0.311 |
+| NoChange | not defined | 0.242 |
 
-MIDAS is the only model that carries the direction of the change (0.307 against ~0 for every baseline), but no model beats `NoChange` on magnitude. The vaccination effect in this dataset is small, so the decisive test has to be run on data with a stronger effect.
+`NoChange` has no delta correlation because the change it predicts is identically zero.
+
+MIDAS is the only model that carries the direction of the change (0.30 against ~0 for every baseline). On magnitude no model beats `NoChange`. The train-time-hiding row looks better on the mean, but per group it wins in only 10 of the 24, with a median difference of +0.003 and a paired Wilcoxon p of 0.90; Ridge is likewise indistinguishable (8 of 24, p = 0.36), while MIDAS and OtherMean are significantly worse (both p < 0.001). The vaccination effect in this dataset is small, so the decisive test has to be run on data with a stronger effect.
 
 **Latent baselines** on the same fold confirm the ceiling: a latent-space shift reaches pearson_delta 0.088 on RNA, 0.044 on ATAC and -0.041 on ADT.
 
