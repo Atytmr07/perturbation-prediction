@@ -30,6 +30,12 @@ Results so far: [RESULTS.md](RESULTS.md) · COVID baseline table: [results/LEADE
 
 External code (`external/MultiPert`, `external/cellflow`) and data (`data/`) are not tracked.
 
+## License
+
+The code in this repository is released under the MIT License ([LICENSE](LICENSE)).
+The datasets it analyses are published by their original authors under their own
+terms; see the accession numbers in `scripts/` and in [RESULTS.md](RESULTS.md).
+
 ## Setup
 
 ```bash
