@@ -1,4 +1,11 @@
-# perturbation-prediction
+# Predicting Single-Cell Perturbation Response with Multi-Omic Data Integration
+
+Code and results for a graduation project (CS4001) at Antalya Bilim University,
+Department of Computer Engineering.
+
+- **Authors:** Emre Atay Tumer, Hasan Berk Berber, Alperen Cantay, Bengisu Atli
+- **Supervisor:** Assoc. Prof. Hilal Kazan
+- **Status:** first semester complete. The evaluation package and the baseline and integration experiments below are implemented; the proposed model is specified but not yet implemented.
 
 Predicting single-cell perturbation response in **omic layers that were not measured for that perturbation**.
 
