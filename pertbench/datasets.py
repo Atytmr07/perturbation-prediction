@@ -99,14 +99,39 @@ def frangieh2021_protein() -> PerturbData:
     Only single-guide cells are kept; isotype controls are dropped.
     """
     (prot,) = (_read(f) for f in FILES["frangieh2021_protein"])
-    o = prot.obs
-    mask = (o["nperts"] <= 1).to_numpy()
-    keep_var = [not re.search(r"IgG", v) for v in prot.var_names]
-    prot = prot[:, keep_var]
-    cond = o["perturbation_2"].astype(str).map(lambda s: "IFNg" if s.startswith("IFN") else s)
-    obs = pd.DataFrame({"perturbation": o["perturbation"].astype(str)[mask].to_numpy(),
-                        "cell_type": cond[mask].to_numpy(), "donor": "patient"})
+    mask = (prot.obs["nperts"] <= 1).to_numpy()
+    obs = _frangieh_obs(prot.obs, mask)
+    prot = prot[:, [not re.search(r"IgG", v) for v in prot.var_names]]
     return _build({"protein": prot}, obs, {"protein": "clr"}, 0, set(), mask)
+
+
+def _frangieh_obs(o: pd.DataFrame, mask: np.ndarray) -> pd.DataFrame:
+    """Condition goes in `cell_type`, so unseen_context on it asks for a new stimulus."""
+    cond = o["perturbation_2"].astype(str).map(lambda s: "IFNg" if s.startswith("IFN") else s)
+    return pd.DataFrame({"perturbation": o["perturbation"].astype(str)[mask].to_numpy(),
+                         "cell_type": cond[mask].to_numpy(), "donor": "patient"})
+
+
+def frangieh2021(n_hvg: int = 2000) -> PerturbData:
+    """Perturb-CITE-seq in patient-derived melanoma cells (Frangieh et al., Nat Genet 2021), RNA + protein.
+
+    Paired version of `frangieh2021_protein`: the same cells with their RNA, which
+    is what the RNA-delta-to-protein-delta reference of Task 1 needs. The two
+    scPerturb files are intersected on cell barcodes rather than assumed to be in
+    the same order. `cell_type` holds the culture condition (Control / IFNg /
+    Co-culture). Only single-guide cells are kept; isotype controls are dropped.
+    The RNA file is 1.5 GB.
+    """
+    rna, prot = (_read(f) for f in FILES["frangieh2021"])
+    shared = rna.obs_names.intersection(prot.obs_names)
+    if len(shared) == 0:
+        raise ValueError("Frangieh RNA and protein files share no cell barcodes")
+    rna, prot = rna[shared], prot[shared]
+    mask = (rna.obs["nperts"] <= 1).to_numpy()
+    prot = prot[:, [not re.search(r"IgG", v) for v in prot.var_names]]
+    obs = _frangieh_obs(rna.obs, mask)
+    return _build({"rna": rna, "protein": prot}, obs, {"rna": "log1p_cp10k", "protein": "clr"},
+                  n_hvg, set(obs["perturbation"]), mask)
 
 
 def _sparse_norm_select(X, kind: str, n_top: int | None):
@@ -212,4 +237,5 @@ def covid_vaccine(files: dict, donor_key: str, day_key: str, cell_type_key: str 
     return merge_tables(tables) if len(tables) > 1 else next(iter(tables.values()))
 
 
-LOADERS = {"papalexi2021": papalexi2021, "frangieh2021_protein": frangieh2021_protein}
+LOADERS = {"papalexi2021": papalexi2021, "frangieh2021_protein": frangieh2021_protein,
+           "frangieh2021": frangieh2021}

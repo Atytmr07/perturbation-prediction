@@ -201,3 +201,59 @@ def test_covid_loader_fixed_feature_list(tmp_path):
         assert ct.var["atac"] == ["atac3", "atac7", "atac42"]
         strict = covid_vaccine(features={"atac": spec}, train_donors=["D1", "D2", "D3", "D4", "D5"], **cfg)
         assert strict.var["atac"] == ["atac3", "atac7", "atac42"]
+
+
+def _fake_frangieh(tmp_path, seed=0):
+    """RNA and protein on the same cells, but shuffled and each with a cell the other lacks."""
+    import anndata as ad
+    import pandas as pd
+    import scipy.sparse as sp
+    rng = np.random.default_rng(seed)
+    perts = ["control", "STAT1", "B2M", "CD274"]
+    conds = ["Control", "IFN\u03b3", "Co-culture"]
+    rows = [(p, c) for p in perts for c in conds for _ in range(12)]
+    obs = pd.DataFrame(rows, columns=["perturbation", "perturbation_2"])
+    obs["nperts"] = (obs["perturbation"] != "control").astype(int)
+    obs.loc[rng.choice(len(obs), 6, replace=False), "nperts"] = 2   # multi-guide, must be dropped
+    obs.index = [f"cell{i}" for i in range(len(obs))]
+    out = {}
+    for name, nf, extra in [("FrangiehIzar2021_RNA.h5ad", 80, "rna_only_cell"),
+                            ("FrangiehIzar2021_protein.h5ad", 6, "prot_only_cell")]:
+        o = pd.concat([obs, obs.iloc[[0]].rename(index={obs.index[0]: extra})])
+        o = o.sample(frac=1.0, random_state=seed + nf)                # different order per file
+        X = rng.poisson(1.5, (len(o), nf)).astype(np.float32)
+        a = ad.AnnData(sp.csr_matrix(X), obs=o)
+        a.var_names = ([f"g{j}" for j in range(nf - 3)] + ["STAT1", "B2M", "CD274"] if nf == 80
+                       else ["CD274", "HLA_A", "CD47", "CD58", "Mouse_IgG1", "Rat_IgG2a"])
+        a.write_h5ad(tmp_path / name)
+        out[name] = len(o)
+    return out
+
+
+def test_frangieh_paired_loader_aligns_cells(tmp_path, monkeypatch):
+    from pertbench import datasets
+    _fake_frangieh(tmp_path)
+    monkeypatch.setattr(datasets, "DATA", tmp_path)
+    pd_ = datasets.frangieh2021(n_hvg=20)
+
+    assert set(pd_.X) == {"rna", "protein"}
+    # cells present in only one file are dropped, multi-guide cells too
+    assert pd_.X["rna"].shape[0] == pd_.X["protein"].shape[0] == len(pd_.obs) == 4 * 3 * 12 - 6
+    assert "Mouse_IgG1" not in pd_.var["protein"] and "Rat_IgG2a" not in pd_.var["protein"]
+    assert set(pd_.obs["cell_type"]) == {"Control", "IFNg", "Co-culture"}
+    # knockout targets survive HVG selection, which the RNA-delta reference needs
+    assert {"STAT1", "B2M", "CD274"} <= set(pd_.var["rna"])
+
+
+def test_frangieh_paired_loader_rejects_disjoint_files(tmp_path, monkeypatch):
+    import anndata as ad
+    import pandas as pd
+    from pertbench import datasets
+    _fake_frangieh(tmp_path)
+    p = tmp_path / "FrangiehIzar2021_protein.h5ad"
+    a = ad.read_h5ad(p)
+    a.obs_names = [f"other{i}" for i in range(a.n_obs)]
+    a.write_h5ad(p)
+    monkeypatch.setattr(datasets, "DATA", tmp_path)
+    with pytest.raises(ValueError, match="share no cell barcodes"):
+        datasets.frangieh2021(n_hvg=20)
