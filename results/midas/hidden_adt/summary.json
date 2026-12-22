@@ -5,21 +5,48 @@
   ],
   "n_test_groups": 34,
   "n_train_groups": 69,
+  "n_scored_groups": 24,
   "epochs": 200,
   "summary": {
     "pearson_delta": {
-      "MIDAS": 0.3069,
+      "MIDAS": 0.2972,
       "MIDAS_tt": 0.1321,
       "NoChange": NaN,
-      "OtherMean": -0.0666,
-      "Ridge": 0.0158
+      "OtherMean": -0.095,
+      "Ridge": 0.0122
     },
     "mse_top20": {
-      "MIDAS": 0.5941,
+      "MIDAS": 0.526,
       "MIDAS_tt": 0.2298,
-      "NoChange": 0.3504,
-      "OtherMean": 0.4052,
-      "Ridge": 0.3562
+      "NoChange": 0.242,
+      "OtherMean": 0.3105,
+      "Ridge": 0.2546
+    }
+  },
+  "paired_vs_nochange_mse_top20": {
+    "MIDAS": {
+      "better_than_nochange": 3,
+      "n": 24,
+      "median_diff": 0.3091,
+      "wilcoxon_p": 0.0
+    },
+    "MIDAS_tt": {
+      "better_than_nochange": 10,
+      "n": 24,
+      "median_diff": 0.0028,
+      "wilcoxon_p": 0.8996
+    },
+    "OtherMean": {
+      "better_than_nochange": 3,
+      "n": 24,
+      "median_diff": 0.0399,
+      "wilcoxon_p": 0.0
+    },
+    "Ridge": {
+      "better_than_nochange": 8,
+      "n": 24,
+      "median_diff": 0.0103,
+      "wilcoxon_p": 0.3596
     }
   }
 }

@@ -28,6 +28,7 @@ import mudata as mu
 import numpy as np
 import pandas as pd
 import torch
+from scipy import stats
 from scmidas.config import load_config
 from scmidas.model import MIDAS
 from sklearn.decomposition import PCA
@@ -168,12 +169,39 @@ def main():
             res.append(r)
     res = pd.DataFrame(res)
     res.to_csv(out / "hidden_adt.csv", index=False)
-    summ = res.groupby("model")[["pearson_delta", "mse_top20"]].agg(["mean", "count"]).round(4)
+
+    # Score every model on the same groups. OtherMean needs a matching day x cell
+    # type in training and MIDAS needs the group to survive translation, so the
+    # models do not all cover the same groups; averaging each over whatever it
+    # has makes the comparison unequal and flattered train-time hiding.
+    key = ["donor", "day", "celltype"]
+    models = sorted(res["model"].unique())
+    cover = res.groupby(key)["model"].nunique()
+    common = cover[cover == len(models)].index
+    res_c = res.set_index(key).loc[common].reset_index()
+    summ = res_c.groupby("model")[["pearson_delta", "mse_top20"]].mean().round(4)
+    print(f"{len(common)} of {len(test)} test groups covered by all {len(models)} models")
     print(summ)
+
+    # Paired over groups, because a mean difference can come from a few groups.
+    paired = {}
+    base = res_c[res_c.model == "NoChange"].set_index(key)["mse_top20"]
+    for m in models:
+        if m == "NoChange":
+            continue
+        v = res_c[res_c.model == m].set_index(key)["mse_top20"].reindex(base.index)
+        diff = v - base
+        paired[m] = {
+            "better_than_nochange": int((diff < 0).sum()), "n": int(diff.notna().sum()),
+            "median_diff": round(float(diff.median()), 4),
+            "wilcoxon_p": round(float(stats.wilcoxon(v, base).pvalue), 4)}
+    print(pd.DataFrame(paired).T)
+
     (out / "summary.json").write_text(json.dumps({
         "hidden_donors": hidden_donors, "n_test_groups": len(test), "n_train_groups": len(train),
-        "epochs": args.epochs,
-        "summary": res.groupby("model")[["pearson_delta", "mse_top20"]].mean().round(4).to_dict()}, indent=2))
+        "n_scored_groups": len(common), "epochs": args.epochs,
+        "summary": summ.to_dict(),
+        "paired_vs_nochange_mse_top20": paired}, indent=2))
 
 
 if __name__ == "__main__":
