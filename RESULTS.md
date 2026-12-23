@@ -82,30 +82,44 @@ MIDAS is the only model that carries the direction of the change (0.30 against ~
 
 **Latent baselines** on the same fold confirm the ceiling: a latent-space shift reaches pearson_delta 0.088 on RNA, 0.044 on ATAC and -0.041 on ADT.
 
-## 5. Task 1 gate on Frangieh: how much of the protein response is linear in the measured RNA response?
+## 5. Task 1 gate on Frangieh: how much of the protein response is recoverable from the measured RNA response?
 
 The COVID vaccination effect is too small to decide anything, so the gate was run on Frangieh (`scripts/frangieh/01_task1_gate.py`, 702 groups of knockout x condition with at least 30 cells, 20 proteins).
 
-Protocol. A knockout's protein is hidden in **all three** conditions at once and the folds are grouped by knockout, so `PerturbationMean` is undefined by construction: nothing in training measures that knockout's protein response. RNA stays measured, which is what Task 1 means, so the reference is a ridge from the group's **measured** RNA delta to its protein delta. (`pertbench.models.CrossModal` maps a *predicted* RNA delta instead and belongs to Task 2.) Pseudobulk is taken over all 23,712 genes once; PCA size and ridge alpha are chosen per fold by inner cross-validation grouped by knockout, on training groups only. 5 folds x 3 fold partitions, averaged per group before the paired test.
+Protocol. A knockout's protein is hidden in **all three** conditions at once and the folds are grouped by knockout, so `PerturbationMean` is undefined by construction: nothing in training measures that knockout's protein response. RNA stays measured, which is what Task 1 means, so the reference is a ridge from the group's **measured** RNA delta to its protein delta. (`pertbench.models.CrossModal` maps a *predicted* RNA delta instead and belongs to Task 2.) Pseudobulk is taken over all 23,712 genes once; PCA size and ridge alpha are chosen per fold by inner cross-validation grouped by knockout, on training groups only, with the inner loss restricted to training groups that show an effect. 5 folds x 3 fold partitions.
 
-Groups are split in advance by effect size, because only about 7% of them have a pronounced protein effect and an all-groups average would therefore measure mostly noise. A group counts as strong if any protein moves more than 5 standard errors from its condition's control; strong groups are then split by whether the knocked-out gene has its own protein in the panel, through an explicit alias map (CD119 is IFNGR1, CD117 is KIT, CD202b is TEK; name matching would miss most of them).
+**The unit of inference is the knockout, not the group.** A knockout's three conditions are not independent samples, so results are averaged over them and the paired test runs over knockouts. This matters: the two strong strata hold 19 and 30 groups but only 7 and 14 knockouts.
 
-**Ceiling.** Each group's cells are split in half; every model is scored against half B, and the ceiling is what half A of the group's own cells achieves on it. This is the limit set by measurement noise, and without it the table cannot say whether ridge leaves room.
+Groups are split in advance by effect size, because only about 7% have a pronounced protein effect and an all-groups average would measure mostly noise. A group is strong if any protein moves more than 5 standard errors from its condition's control; strong groups are then split by whether the knocked-out gene has its own protein in the panel, through an explicit alias map (CD119 is IFNGR1, CD117 is KIT, CD202b is TEK; name matching would miss most of them).
 
-| Stratum | n | NoChange mse | OtherMean mse | Ridge mse | Ceiling mse | Ridge pearson_delta | Ridge better than NoChange | Wilcoxon p | Ridge share of reachable gain |
-|---|---|---|---|---|---|---|---|---|---|
-| own protein | 19 | 0.0446 | 0.0447 | 0.0391 | 0.0033 | 0.238 | 14/19 | 0.006 | **0.13** |
-| pathway | 30 | 0.0383 | 0.0383 | 0.0191 | 0.0051 | 0.534 | 26/30 | <0.001 | **0.58** |
-| weak | 641 | 0.0053 | 0.0050 | 0.0041 | 0.0079 | 0.421 | 491/641 | <0.001 | n/a |
+**Split-half reference.** Each group's cells are split in half; every model is scored against half B, and `SplitHalf` predicts it from half A of the same group's cells. It indicates how much of a response is reproducible at all. It is *not* a strict ceiling: both halves are noisy, which is why a model that smooths over groups beats it in the weak stratum.
+
+Two references exist only for knockouts whose own protein is in the panel. `TargetGene` scales that gene's own measured RNA delta; `OwnProteinMean` ignores RNA entirely and predicts the average own-protein drop seen in training.
+
+| Stratum | knockouts (groups) | Model | mse | pearson_delta | better than NoChange | Wilcoxon p | share of reachable gain |
+|---|---|---|---|---|---|---|---|
+| own protein | 7 (19) | NoChange | 0.0407 | – | – | – | – |
+| | | OtherMean | 0.0408 | 0.08 | 4/7 | 0.58 | – |
+| | | Ridge | 0.0358 | 0.23 | 6/7 | 0.16 | 0.13 |
+| | | TargetGene | 0.0456 | 0.85 | 6/7 | 0.30 | <0 |
+| | | **OwnProteinMean** | **0.0111** | **0.92** | 6/7 | **0.047** | **0.79** |
+| | | SplitHalf | 0.0033 | 0.89 | 7/7 | 0.016 | – |
+| pathway | 14 (30) | NoChange | 0.0363 | – | – | – | – |
+| | | OtherMean | 0.0361 | 0.12 | 9/14 | 0.27 | – |
+| | | **Ridge** | **0.0148** | **0.62** | 12/14 | **0.0006** | **0.69** |
+| | | SplitHalf | 0.0051 | 0.84 | 13/14 | 0.0002 | – |
 
 Findings:
 
-1. **Pathway effects are substantially, but not mostly, linear in RNA.** On the 30 pathway groups ridge halves the error of `NoChange` and reaches delta correlation 0.53, against 0.07 for `OtherMean`. It takes 58% of the gain the split-half ceiling shows to be reachable, so roughly 40% of the recoverable signal is left. Against the rule fixed before the run (no-go at 70%, go at 40%) this is **unclear**: there is headroom, but a linear map on measured RNA is already a serious reference.
-2. **Own-protein effects are the opposite case, and the more interesting one.** These are the largest and most obvious effects in the data, yet ridge takes only 13% of the reachable gain. A single global linear map cannot express "whichever gene is knocked out, that gene's own protein falls", because the protein concerned differs per knockout. This is a structural limit of the reference rather than a weak signal, and it is the kind of gap a perturbation-aware model is built to close. Against the rule this stratum is a **go**.
-3. **`OtherMean` is worthless on strong groups** in both strata (p = 0.76 and 1.00, i.e. indistinguishable from predicting no change), which is expected: the mean response of other knockouts carries nothing about this one.
-4. **The weak stratum should not be read as a result.** Its ceiling is *worse* than `NoChange` (0.0079 against 0.0053): half a group's cells are noisier than the real effect, so there is no reachable gain to divide by. It is reported for completeness only, and it is also why the all-groups average would have been misleading.
+1. **Pathway effects are largely linear in the measured RNA.** Ridge cuts `NoChange`'s error by 60% and reaches delta correlation 0.62, against 0.12 for `OtherMean`, and it wins in 12 of 14 knockouts (p = 0.0006). It takes 69% of the gain the split-half reference shows to be reachable, which sits just under the 70% no-go line fixed before the run. Read against that rule the stratum is **unclear, at the boundary**: a linear map on measured RNA is already a strong reference here.
+2. **The own-protein stratum gives no support for a learned model.** These are the largest effects in the data, and ridge does badly on them (13% of the reachable gain, and not significant over 7 knockouts, p = 0.16) because a single global linear map cannot express "whichever gene is knocked out, that gene's own protein falls". But that gap is not something a model needs to learn: `OwnProteinMean`, which ignores RNA and applies the average drop to the knocked-out gene's own protein, takes 79% of the reachable gain with delta correlation 0.92. A one-line rule closes the stratum. With 7 knockouts it is **unclear** by the rule's own size condition in any case.
+3. **Scaling the target gene's RNA delta does not work.** `TargetGene` gets the direction right (delta correlation 0.85) but is worse than `NoChange` on error: knockdown at the RNA level and loss at the protein level are not proportional across genes.
+4. **`OtherMean` is worthless on strong groups** in both strata (p = 0.58 and 0.27, indistinguishable from predicting no change), as expected: the mean response of other knockouts carries nothing about this one.
+5. **The weak stratum should not be read as a result.** Its split-half reference is *worse* than `NoChange` (0.0082 against 0.0055), so there is no reachable gain to divide by. It is also why the all-groups average would have been misleading.
 
-Caveats: one dataset, one modality pair (RNA to protein), and the strong strata are small (19 and 30 groups). MIDAS translation is not in this table yet; on COVID it was the only method carrying the direction of the change, so it has to be added before the gate is read as final. The decision the rule feeds into belongs to the team and the advisor.
+Tuning check: the inner cross-validation selects 160 or 320 components and the smallest alpha in the grid. Widening alpha from 0.01 down to 1e-4 left every number unchanged, so the reference is an essentially unregularised PCA regression and the grid edge is not binding. The component count is bounded by the number of training groups, not by the grid.
+
+Caveats: one dataset, one modality pair (RNA to protein), and both strong strata are small (7 and 14 knockouts). MIDAS translation is **not** in this table; on COVID it was the only method that carried the direction of the change, so the gate is half built until it is added. The decision the rule feeds into belongs to the team and the advisor.
 
 ## Limitations
 

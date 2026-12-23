@@ -14,12 +14,13 @@ GO / NO-GO RULE, fixed before the run:
   own-protein and pathway strata, compare ridge against NoChange by a Wilcoxon
   signed-rank test over groups, and against the split-half ceiling.
     NO-GO for the three extensions as the headline contribution
-        ridge beats NoChange (p < 0.05) and reaches >= 70% of the ceiling's
-        improvement over NoChange. A linear map on measured RNA already does
+        ridge beats NoChange (p < 0.05) and reaches >= 70% of the split-half
+        reference's improvement over NoChange. A linear map on measured RNA already does
         the job; the extensions would be competing for the remainder.
-    GO   ridge does not beat NoChange, or stays below 40% of the ceiling.
+    GO   ridge does not beat NoChange, or stays below 40% of that reference.
          There is a gap a model could fill.
-    UNCLEAR  anything between, or fewer than 10 groups in a stratum.
+    UNCLEAR  anything between, or fewer than 10 knockouts in a stratum.
+  The unit is the knockout: its three conditions are not independent samples.
   The decision itself is the team's and the advisor's; this script only
   produces the table the rule is read against.
 
@@ -114,19 +115,31 @@ def deltas(obs: pd.DataFrame, M: np.ndarray):
     return obs[keep].reset_index(drop=True), D
 
 
-def fit_ridge(Xtr, Ytr, groups, seed):
-    """alpha and PCA size chosen on the training groups only, grouped by knockout."""
-    grid_pcs = [n for n in (10, 20, 40) if n < min(Xtr.shape)]
+def fit_ridge(Xtr, Ytr, groups, seed, score_on=None):
+    """alpha and PCA size chosen on the training groups only, grouped by knockout.
+
+    `score_on` restricts the inner-CV loss to a subset of the training groups.
+    93% of groups have no pronounced effect, so an unrestricted loss tunes the
+    reference to fit noise and hands the gate an artificially weak bar. Using the
+    effect-size flag of *training* groups is not leakage.
+    """
+    # The upper end is bounded by the number of training groups, not by the grid.
+    grid_pcs = [n for n in (10, 20, 40, 80, 160, 320) if n < min(Xtr.shape)]
     cv = GroupKFold(n_splits=3)
     # PCA components are ordered, so fit once per split at the largest size and
     # slice; refitting per (n_pcs, alpha) would be twelve times the work.
+    if score_on is None:
+        score_on = np.ones(len(Xtr), bool)
     splits = []
     for itr, ite in cv.split(Xtr, Ytr, groups):
         p = PCA(n_components=max(grid_pcs), random_state=seed).fit(Xtr[itr])
-        splits.append((p.transform(Xtr[itr]), Ytr[itr], p.transform(Xtr[ite]), Ytr[ite]))
+        sel = score_on[ite]
+        if not sel.any():
+            sel = np.ones(len(ite), bool)
+        splits.append((p.transform(Xtr[itr]), Ytr[itr], p.transform(Xtr[ite])[sel], Ytr[ite][sel]))
     best = None
     for n_pcs in grid_pcs:
-        for alpha in (1.0, 10.0, 100.0, 1000.0):
+        for alpha in (1e-4, 1e-3, 1e-2, 0.1, 1.0, 10.0, 100.0, 1000.0):
             err = [np.mean((Ridge(alpha=alpha).fit(a[:, :n_pcs], b).predict(c[:, :n_pcs]) - d) ** 2)
                    for a, b, c, d in splits]
             if best is None or np.mean(err) < best[0]:
@@ -153,6 +166,9 @@ def main():
     for c in KEYS:
         obs[c] = obs[c].astype(str)
     genes, prots, sd = list(z["genes"]), list(z["prots"]), z["sd"]
+    gidx = {g: i for i, g in enumerate(genes)}
+    pidx = {p: i for i, p in enumerate(prots)}
+    GENE_ADT = {g: p for p, g in ADT_GENE.items() if g in gidx and p in pidx}
     o, Dr = deltas(obs, z["rna"])
     _, Dp = deltas(obs, z["prot"])
 
@@ -165,10 +181,12 @@ def main():
     stratum = np.where(~strong, "weak", np.where(is_own, "own_protein", "pathway"))
     print(pd.Series(stratum).value_counts().to_string(), "\n")
 
-    # Split-half ceiling. Every model is scored against the SAME truth, half B, so
-    # that the ceiling is comparable: it is what half A of the group's own cells
-    # achieves on half B, i.e. the limit set by measurement noise alone. Training
-    # still uses the full-group deltas.
+    # Split-half reference. Every model is scored against the SAME truth, half B,
+    # and SplitHalf predicts it from half A of the group's own cells. It is a
+    # reference for how much of a group's response is reproducible at all, NOT a
+    # strict ceiling: both halves are noisy, so a model that smooths over groups
+    # can beat it where the real effect is near zero. Training uses full-group
+    # deltas throughout.
     oa, Dpa = deltas(pd.DataFrame(z["obs_a"]).astype({c: str for c in KEYS}), z["prot_a"])
     ob, Dpb = deltas(pd.DataFrame(z["obs_b"]).astype({c: str for c in KEYS}), z["prot_b"])
     ka = {k: i for i, k in enumerate(oa[KEYS].itertuples(index=False, name=None))}
@@ -183,8 +201,23 @@ def main():
         folds = np.array([fold_of[k] for k in ko])
         for f in range(args.folds):
             te, tr = folds == f, folds != f
-            p, m, n_pcs, alpha = fit_ridge(Dr[tr], Dp[tr], ko[tr], rep)
+            p, m, n_pcs, alpha = fit_ridge(Dr[tr], Dp[tr], ko[tr], rep, score_on=strong[tr])
             pred_ridge = m.predict(p.transform(Dr[te]))
+
+            # Own-protein references. A PCA of training knockouts cannot carry the
+            # single-gene direction of a held-out knockout, so ridge is structurally
+            # blind exactly where the effect is largest. These two say whether a
+            # one-line rule closes that stratum: TargetGene scales the target's own
+            # RNA delta, OwnProteinMean ignores RNA and uses the average drop.
+            own_tr = np.array([k in GENE_ADT for k in ko[tr]]) & strong[tr]
+            beta, drop = None, None
+            if own_tr.sum() >= 3:
+                xs = np.array([Dr[np.flatnonzero(tr)[j], gidx[ko[np.flatnonzero(tr)[j]]]]
+                               for j in np.flatnonzero(own_tr)])
+                ys = np.array([Dp[np.flatnonzero(tr)[j], pidx[GENE_ADT[ko[np.flatnonzero(tr)[j]]]]]
+                               for j in np.flatnonzero(own_tr)])
+                beta = float(xs @ ys / (xs @ xs)) if xs @ xs > 0 else 0.0
+                drop = float(ys.mean())
             for j, i in enumerate(np.flatnonzero(te)):
                 key = tuple(o[KEYS].iloc[i])
                 if key not in ka or key not in kb:
@@ -195,7 +228,15 @@ def main():
                 preds = {"NoChange": np.zeros(Dp.shape[1]),
                          "OtherMean": Dp[oth].mean(0),
                          "Ridge": pred_ridge[j],
-                         "Ceiling(split-half)": Dpa[ka[key]]}
+                         "SplitHalf": Dpa[ka[key]]}
+                if key[0] in GENE_ADT and beta is not None:
+                    pr = pidx[GENE_ADT[key[0]]]
+                    v = pred_ridge[j].copy()
+                    v[pr] = beta * Dr[i, gidx[key[0]]]
+                    preds["TargetGene"] = v
+                    v2 = pred_ridge[j].copy()
+                    v2[pr] = drop
+                    preds["OwnProteinMean"] = v2
                 for name, pv in preds.items():
                     r = {"repeat": rep, "fold": f, "perturbation": key[0], "condition": key[1],
                          "stratum": stratum[i], "model": name, "n_pcs": n_pcs, "alpha": alpha}
@@ -208,17 +249,22 @@ def main():
         res = pd.DataFrame(rows)
         res.to_csv(OUT / "per_group.csv", index=False)
 
-    # Average over repeats per group, then compare paired over groups.
-    g = res.groupby(["stratum", "model", "perturbation", "condition"])[
+    # Average over repeats and over the conditions of one knockout. The three
+    # conditions of a knockout are not independent samples, so the paired test
+    # runs over knockouts; testing over groups would triple the apparent n.
+    g = res.groupby(["stratum", "model", "perturbation"])[
         ["mse", f"mse_top{TOP_K}", "pearson_delta"]].mean().reset_index()
+    n_groups = res.groupby("stratum")[["perturbation", "condition"]].apply(
+        lambda d: d.drop_duplicates().shape[0]).to_dict()
     lines = []
     for st in ["own_protein", "pathway", "weak"]:
         s = g[g.stratum == st]
         if s.empty:
             continue
-        piv = s.pivot_table(index=["perturbation", "condition"], columns="model", values="mse")
+        piv = s.pivot_table(index="perturbation", columns="model", values="mse")
         tab = s.groupby("model")[["mse", f"mse_top{TOP_K}", "pearson_delta"]].mean().round(4)
-        tab["n"] = len(piv)
+        tab["n_knockouts"] = len(piv)
+        tab["n_groups"] = n_groups.get(st)
         for mdl in piv.columns:
             if mdl == "NoChange":
                 continue
@@ -229,7 +275,9 @@ def main():
         # NoChange, as bounded by the group's own measurement noise, ridge takes.
         for metric in ("mse", f"mse_top{TOP_K}"):
             t = s.groupby("model")[metric].mean()
-            reach = t["NoChange"] - t["Ceiling(split-half)"]
+            if "SplitHalf" not in t or "Ridge" not in t:
+                continue
+            reach = t["NoChange"] - t["SplitHalf"]
             frac = (t["NoChange"] - t["Ridge"]) / reach if reach > 0 else np.nan
             tab.loc["Ridge", f"ceiling_frac_{metric}"] = round(float(frac), 3)
         lines.append(f"\n### {st}  (n = {len(piv)} groups)\n{tab.to_string()}")

@@ -1,24 +1,28 @@
 
-### own_protein  (n = 19 groups)
-                        mse  mse_top3  pearson_delta   n  better_than_nochange  wilcoxon_p  ceiling_frac_mse  ceiling_frac_mse_top3
-model                                                                                                                              
-Ceiling(split-half)  0.0033    0.0061         0.9283  19                  19.0      0.0000               NaN                    NaN
-NoChange             0.0446    0.2666            NaN  19                   NaN         NaN               NaN                    NaN
-OtherMean            0.0447    0.2658         0.0387  19                  11.0      1.0000               NaN                    NaN
-Ridge                0.0391    0.2417         0.2378  19                  14.0      0.0062             0.134                  0.096
+### own_protein  (n = 7 groups)
+                   mse  mse_top3  pearson_delta  n_knockouts  n_groups  better_than_nochange  wilcoxon_p  ceiling_frac_mse  ceiling_frac_mse_top3
+model                                                                                                                                            
+NoChange        0.0407    0.2429            NaN            7        19                   NaN         NaN               NaN                    NaN
+OtherMean       0.0408    0.2420         0.0783            7        19                   4.0      0.5781               NaN                    NaN
+OwnProteinMean  0.0111    0.0568         0.9184            7        19                   6.0      0.0469               NaN                    NaN
+Ridge           0.0358    0.2215         0.2297            7        19                   6.0      0.1562             0.133                   0.09
+SplitHalf       0.0033    0.0060         0.8945            7        19                   7.0      0.0156               NaN                    NaN
+TargetGene      0.0456    0.2871         0.8501            7        19                   6.0      0.2969               NaN                    NaN
 
-### pathway  (n = 30 groups)
-                        mse  mse_top3  pearson_delta   n  better_than_nochange  wilcoxon_p  ceiling_frac_mse  ceiling_frac_mse_top3
-model                                                                                                                              
-Ceiling(split-half)  0.0051    0.0083         0.8583  30                  27.0      0.0000               NaN                    NaN
-NoChange             0.0383    0.2143            NaN  30                   NaN         NaN               NaN                    NaN
-OtherMean            0.0383    0.2145         0.0723  30                  15.0      0.7611               NaN                    NaN
-Ridge                0.0191    0.1050         0.5341  30                  26.0      0.0000             0.576                  0.531
+### pathway  (n = 14 groups)
+              mse  mse_top3  pearson_delta  n_knockouts  n_groups  better_than_nochange  wilcoxon_p  ceiling_frac_mse  ceiling_frac_mse_top3
+model                                                                                                                                       
+NoChange   0.0363    0.2003            NaN           14        30                   NaN         NaN               NaN                    NaN
+OtherMean  0.0361    0.1993         0.1214           14        30                   9.0      0.2676               NaN                    NaN
+Ridge      0.0148    0.0781         0.6212           14        30                  12.0      0.0006             0.688                  0.638
+SplitHalf  0.0051    0.0089         0.8384           14        30                  13.0      0.0002               NaN                    NaN
 
-### weak  (n = 641 groups)
-                        mse  mse_top3  pearson_delta    n  better_than_nochange  wilcoxon_p  ceiling_frac_mse  ceiling_frac_mse_top3
-model                                                                                                                               
-Ceiling(split-half)  0.0079    0.0168         0.2363  641                 138.0         0.0               NaN                    NaN
-NoChange             0.0053    0.0197            NaN  641                   NaN         NaN               NaN                    NaN
-OtherMean            0.0050    0.0178         0.2120  641                 395.0         0.0               NaN                    NaN
-Ridge                0.0041    0.0133         0.4213  641                 491.0         0.0               NaN                  2.243
+### weak  (n = 223 groups)
+                   mse  mse_top3  pearson_delta  n_knockouts  n_groups  better_than_nochange  wilcoxon_p  ceiling_frac_mse  ceiling_frac_mse_top3
+model                                                                                                                                            
+NoChange        0.0055    0.0205            NaN          223       641                   NaN         NaN               NaN                    NaN
+OtherMean       0.0051    0.0185         0.2161          223       641                 146.0         0.0               NaN                    NaN
+OwnProteinMean  0.0267    0.0570         0.3876          223       641                   0.0         NaN               NaN                    NaN
+Ridge           0.0042    0.0130         0.4427          223       641                 194.0         0.0               NaN                  2.191
+SplitHalf       0.0082    0.0171         0.2428          223       641                  35.0         0.0               NaN                    NaN
+TargetGene      0.0611    0.3713         0.4360          223       641                   2.0         NaN               NaN                    NaN
