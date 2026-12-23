@@ -82,7 +82,33 @@ MIDAS is the only model that carries the direction of the change (0.30 against ~
 
 **Latent baselines** on the same fold confirm the ceiling: a latent-space shift reaches pearson_delta 0.088 on RNA, 0.044 on ATAC and -0.041 on ADT.
 
+## 5. Task 1 gate on Frangieh: how much of the protein response is linear in the measured RNA response?
+
+The COVID vaccination effect is too small to decide anything, so the gate was run on Frangieh (`scripts/frangieh/01_task1_gate.py`, 702 groups of knockout x condition with at least 30 cells, 20 proteins).
+
+Protocol. A knockout's protein is hidden in **all three** conditions at once and the folds are grouped by knockout, so `PerturbationMean` is undefined by construction: nothing in training measures that knockout's protein response. RNA stays measured, which is what Task 1 means, so the reference is a ridge from the group's **measured** RNA delta to its protein delta. (`pertbench.models.CrossModal` maps a *predicted* RNA delta instead and belongs to Task 2.) Pseudobulk is taken over all 23,712 genes once; PCA size and ridge alpha are chosen per fold by inner cross-validation grouped by knockout, on training groups only. 5 folds x 3 fold partitions, averaged per group before the paired test.
+
+Groups are split in advance by effect size, because only about 7% of them have a pronounced protein effect and an all-groups average would therefore measure mostly noise. A group counts as strong if any protein moves more than 5 standard errors from its condition's control; strong groups are then split by whether the knocked-out gene has its own protein in the panel, through an explicit alias map (CD119 is IFNGR1, CD117 is KIT, CD202b is TEK; name matching would miss most of them).
+
+**Ceiling.** Each group's cells are split in half; every model is scored against half B, and the ceiling is what half A of the group's own cells achieves on it. This is the limit set by measurement noise, and without it the table cannot say whether ridge leaves room.
+
+| Stratum | n | NoChange mse | OtherMean mse | Ridge mse | Ceiling mse | Ridge pearson_delta | Ridge better than NoChange | Wilcoxon p | Ridge share of reachable gain |
+|---|---|---|---|---|---|---|---|---|---|
+| own protein | 19 | 0.0446 | 0.0447 | 0.0391 | 0.0033 | 0.238 | 14/19 | 0.006 | **0.13** |
+| pathway | 30 | 0.0383 | 0.0383 | 0.0191 | 0.0051 | 0.534 | 26/30 | <0.001 | **0.58** |
+| weak | 641 | 0.0053 | 0.0050 | 0.0041 | 0.0079 | 0.421 | 491/641 | <0.001 | n/a |
+
+Findings:
+
+1. **Pathway effects are substantially, but not mostly, linear in RNA.** On the 30 pathway groups ridge halves the error of `NoChange` and reaches delta correlation 0.53, against 0.07 for `OtherMean`. It takes 58% of the gain the split-half ceiling shows to be reachable, so roughly 40% of the recoverable signal is left. Against the rule fixed before the run (no-go at 70%, go at 40%) this is **unclear**: there is headroom, but a linear map on measured RNA is already a serious reference.
+2. **Own-protein effects are the opposite case, and the more interesting one.** These are the largest and most obvious effects in the data, yet ridge takes only 13% of the reachable gain. A single global linear map cannot express "whichever gene is knocked out, that gene's own protein falls", because the protein concerned differs per knockout. This is a structural limit of the reference rather than a weak signal, and it is the kind of gap a perturbation-aware model is built to close. Against the rule this stratum is a **go**.
+3. **`OtherMean` is worthless on strong groups** in both strata (p = 0.76 and 1.00, i.e. indistinguishable from predicting no change), which is expected: the mean response of other knockouts carries nothing about this one.
+4. **The weak stratum should not be read as a result.** Its ceiling is *worse* than `NoChange` (0.0079 against 0.0053): half a group's cells are noisier than the real effect, so there is no reachable gain to divide by. It is reported for completeness only, and it is also why the all-groups average would have been misleading.
+
+Caveats: one dataset, one modality pair (RNA to protein), and the strong strata are small (19 and 30 groups). MIDAS translation is not in this table yet; on COVID it was the only method carrying the direction of the change, so it has to be added before the gate is read as final. The decision the rule feeds into belongs to the team and the advisor.
+
 ## Limitations
 
 - Synthetic data only for CellFlow; the three modalities are measured in the same cells there. In the real data (CITE-seq vs ASAP-seq) they are not. The next step is to replace the PCA space with a multimodal integration latent (MultiVI / MIDAS, with assay, not donor, as batch).
-- Hyperparameters were chosen on one fold of one setting.
+- Hyperparameters were chosen on one fold of one setting, except in the Frangieh gate, where they are chosen per fold by inner cross-validation.
+- The Frangieh gate covers the linear references only; MIDAS is not in it yet.

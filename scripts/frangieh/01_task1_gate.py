@@ -1,0 +1,244 @@
+"""Task 1 go/no-go gate on Frangieh: is the protein response recoverable from the
+measured RNA response, and does a linear map already do it?
+
+Task 1 hides a whole knockout's protein in every condition. RNA stays measured,
+so the reference is a ridge from the *measured* RNA delta of the test group to
+its protein delta. `pertbench.models.CrossModal` is a different model: it maps a
+*predicted* RNA delta and belongs to Task 2.
+
+`PerturbationMean` is undefined here by construction: a knockout hidden in all
+three conditions has no measured protein response anywhere in training.
+
+GO / NO-GO RULE, fixed before the run:
+  On the groups with a pronounced protein effect, reported separately for the
+  own-protein and pathway strata, compare ridge against NoChange by a Wilcoxon
+  signed-rank test over groups, and against the split-half ceiling.
+    NO-GO for the three extensions as the headline contribution
+        ridge beats NoChange (p < 0.05) and reaches >= 70% of the ceiling's
+        improvement over NoChange. A linear map on measured RNA already does
+        the job; the extensions would be competing for the remainder.
+    GO   ridge does not beat NoChange, or stays below 40% of the ceiling.
+         There is a gap a model could fill.
+    UNCLEAR  anything between, or fewer than 10 groups in a stratum.
+  The decision itself is the team's and the advisor's; this script only
+  produces the table the rule is read against.
+
+Usage:
+    python scripts/frangieh/01_task1_gate.py --build      # one-off pseudobulk, ~4 min
+    python scripts/frangieh/01_task1_gate.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+from sklearn.decomposition import PCA
+from sklearn.linear_model import Ridge
+from sklearn.model_selection import GroupKFold
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from pertbench.data import KEYS, pseudobulk_sparse            # noqa: E402
+from pertbench.datasets import DATA, FILES, _read             # noqa: E402
+from pertbench.metrics import condition_metrics               # noqa: E402
+
+CACHE = DATA / "frangieh_task1_pseudobulk.npz"
+OUT = ROOT / "results" / "frangieh_task1_gate"
+
+# A knockout of one of these genes hits its own protein in the panel. Name matching
+# would miss most of them: CD119 is IFNGR1, CD117 is KIT, CD202b is TEK.
+ADT_GENE = {
+    "CD117": "KIT", "CD119": "IFNGR1", "CD140a": "PDGFRA", "CD140b": "PDGFRB",
+    "CD172a": "SIRPA", "CD184": "CXCR4", "CD202b": "TEK", "CD274": "CD274",
+    "CD29": "ITGB1", "CD309": "KDR", "CD44": "CD44", "CD47": "CD47",
+    "CD49f": "ITGA6", "CD58": "CD58", "CD59": "CD59", "CD61": "ITGB3",
+    "HLA_A": "HLA-A", "HLA_E": "HLA-E", "CD9": "CD9", "CD279": "PDCD1",
+}
+
+Z_THRESHOLD = 5.0     # same definition as docs/29: a pronounced effect in >= 1 protein
+MIN_CELLS = 30
+TOP_K = 3             # the panel has 20 proteins, so "top20" would be plain MSE
+
+
+def build():
+    """All-gene pseudobulk, built sparsely. Feature selection happens per fold, not here."""
+    import scipy.sparse as sp
+    from pertbench.datasets import _frangieh_obs, _sparse_norm_select
+
+    rna, prot = (_read(f) for f in FILES["frangieh2021"])
+    shared = rna.obs_names.intersection(prot.obs_names)
+    rna, prot = rna[shared], prot[shared]
+    mask = (rna.obs["nperts"] <= 1).to_numpy()
+    prot = prot[:, [not ("IgG" in v) for v in prot.var_names]]
+    obs = _frangieh_obs(rna.obs, mask)
+    genes = list(map(str, rna.var_names))
+    prots = list(map(str, prot.var_names))
+
+    Xr, _ = _sparse_norm_select(rna.X[mask], "log1p_cp10k", None)      # per cell, no leak
+    Xp, _ = _sparse_norm_select(prot.X[mask], "clr", None)
+    o, Mr = pseudobulk_sparse(Xr, obs, MIN_CELLS)
+    o2, Mp = pseudobulk_sparse(Xp, obs, MIN_CELLS)
+    assert o[KEYS].equals(o2[KEYS])
+
+    # Split-half protein pseudobulks, for the ceiling: the best any model could do
+    # given how noisy a group's own measurement is.
+    rng = np.random.default_rng(0)
+    half = rng.random(len(obs)) < 0.5
+    oa, Mpa = pseudobulk_sparse(Xp[half], obs[half], MIN_CELLS // 2)
+    ob, Mpb = pseudobulk_sparse(Xp[~half], obs[~half], MIN_CELLS // 2)
+
+    # Per-protein SE of a group mean, for the effect-size z score.
+    sd = np.sqrt(np.asarray(Xp.multiply(Xp).mean(0)).ravel() - np.asarray(Xp.mean(0)).ravel() ** 2)
+
+    CACHE.parent.mkdir(exist_ok=True)
+    np.savez_compressed(
+        CACHE, obs=o.to_records(index=False), rna=Mr, prot=Mp, genes=np.array(genes),
+        prots=np.array(prots), sd=sd,
+        obs_a=oa.to_records(index=False), prot_a=Mpa,
+        obs_b=ob.to_records(index=False), prot_b=Mpb)
+    print(f"{CACHE}  groups={len(o)}  genes={len(genes)}  proteins={len(prots)}")
+
+
+def deltas(obs: pd.DataFrame, M: np.ndarray):
+    """Group minus the control of the same condition. Returns the perturbed rows only."""
+    ctrl = {r.cell_type: M[i] for i, r in obs.iterrows() if r.perturbation == "control"}
+    keep = (obs["perturbation"] != "control").to_numpy()
+    D = np.stack([M[i] - ctrl[obs["cell_type"].iloc[i]] for i in np.flatnonzero(keep)])
+    return obs[keep].reset_index(drop=True), D
+
+
+def fit_ridge(Xtr, Ytr, groups, seed):
+    """alpha and PCA size chosen on the training groups only, grouped by knockout."""
+    grid_pcs = [n for n in (10, 20, 40) if n < min(Xtr.shape)]
+    cv = GroupKFold(n_splits=3)
+    # PCA components are ordered, so fit once per split at the largest size and
+    # slice; refitting per (n_pcs, alpha) would be twelve times the work.
+    splits = []
+    for itr, ite in cv.split(Xtr, Ytr, groups):
+        p = PCA(n_components=max(grid_pcs), random_state=seed).fit(Xtr[itr])
+        splits.append((p.transform(Xtr[itr]), Ytr[itr], p.transform(Xtr[ite]), Ytr[ite]))
+    best = None
+    for n_pcs in grid_pcs:
+        for alpha in (1.0, 10.0, 100.0, 1000.0):
+            err = [np.mean((Ridge(alpha=alpha).fit(a[:, :n_pcs], b).predict(c[:, :n_pcs]) - d) ** 2)
+                   for a, b, c, d in splits]
+            if best is None or np.mean(err) < best[0]:
+                best = (np.mean(err), n_pcs, alpha)
+    _, n_pcs, alpha = best
+    p = PCA(n_components=n_pcs, random_state=seed).fit(Xtr)
+    return p, Ridge(alpha=alpha).fit(p.transform(Xtr), Ytr), n_pcs, alpha
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--build", action="store_true")
+    ap.add_argument("--report", action="store_true", help="re-summarise per_group.csv without refitting")
+    ap.add_argument("--folds", type=int, default=5)
+    ap.add_argument("--repeats", type=int, default=3)
+    args = ap.parse_args()
+    if args.build or not CACHE.exists():
+        build()
+        if args.build:
+            return
+
+    z = np.load(CACHE, allow_pickle=True)
+    obs = pd.DataFrame(z["obs"])
+    for c in KEYS:
+        obs[c] = obs[c].astype(str)
+    genes, prots, sd = list(z["genes"]), list(z["prots"]), z["sd"]
+    o, Dr = deltas(obs, z["rna"])
+    _, Dp = deltas(obs, z["prot"])
+
+    # Effect size, fixed before the run: a group counts as having a pronounced
+    # effect if any protein moves more than Z_THRESHOLD standard errors.
+    se = sd[None, :] / np.sqrt(o["n_cells"].to_numpy()[:, None])
+    strong = (np.abs(Dp / se) > Z_THRESHOLD).any(axis=1)
+    own = np.array([ADT_GENE.get(p) for p in prots])
+    is_own = np.array([g in own for g in o["perturbation"]])
+    stratum = np.where(~strong, "weak", np.where(is_own, "own_protein", "pathway"))
+    print(pd.Series(stratum).value_counts().to_string(), "\n")
+
+    # Split-half ceiling. Every model is scored against the SAME truth, half B, so
+    # that the ceiling is comparable: it is what half A of the group's own cells
+    # achieves on half B, i.e. the limit set by measurement noise alone. Training
+    # still uses the full-group deltas.
+    oa, Dpa = deltas(pd.DataFrame(z["obs_a"]).astype({c: str for c in KEYS}), z["prot_a"])
+    ob, Dpb = deltas(pd.DataFrame(z["obs_b"]).astype({c: str for c in KEYS}), z["prot_b"])
+    ka = {k: i for i, k in enumerate(oa[KEYS].itertuples(index=False, name=None))}
+    kb = {k: i for i, k in enumerate(ob[KEYS].itertuples(index=False, name=None))}
+
+    rows = []
+    for rep in ([] if args.report else range(args.repeats)):
+        ko = o["perturbation"].to_numpy()
+        rng = np.random.default_rng(rep)
+        uniq = np.array(sorted(set(ko)))
+        fold_of = dict(zip(uniq, rng.permutation(len(uniq)) % args.folds))
+        folds = np.array([fold_of[k] for k in ko])
+        for f in range(args.folds):
+            te, tr = folds == f, folds != f
+            p, m, n_pcs, alpha = fit_ridge(Dr[tr], Dp[tr], ko[tr], rep)
+            pred_ridge = m.predict(p.transform(Dr[te]))
+            for j, i in enumerate(np.flatnonzero(te)):
+                key = tuple(o[KEYS].iloc[i])
+                if key not in ka or key not in kb:
+                    continue                      # too few cells to split in half
+                truth = Dpb[kb[key]]
+                cond = o["cell_type"].iloc[i]
+                oth = tr & (o["cell_type"].to_numpy() == cond)
+                preds = {"NoChange": np.zeros(Dp.shape[1]),
+                         "OtherMean": Dp[oth].mean(0),
+                         "Ridge": pred_ridge[j],
+                         "Ceiling(split-half)": Dpa[ka[key]]}
+                for name, pv in preds.items():
+                    r = {"repeat": rep, "fold": f, "perturbation": key[0], "condition": key[1],
+                         "stratum": stratum[i], "model": name, "n_pcs": n_pcs, "alpha": alpha}
+                    r.update(condition_metrics(pv, truth, np.zeros(Dp.shape[1]), top_k=TOP_K))
+                    rows.append(r)
+    OUT.mkdir(parents=True, exist_ok=True)
+    if args.report:
+        res = pd.read_csv(OUT / "per_group.csv")
+    else:
+        res = pd.DataFrame(rows)
+        res.to_csv(OUT / "per_group.csv", index=False)
+
+    # Average over repeats per group, then compare paired over groups.
+    g = res.groupby(["stratum", "model", "perturbation", "condition"])[
+        ["mse", f"mse_top{TOP_K}", "pearson_delta"]].mean().reset_index()
+    lines = []
+    for st in ["own_protein", "pathway", "weak"]:
+        s = g[g.stratum == st]
+        if s.empty:
+            continue
+        piv = s.pivot_table(index=["perturbation", "condition"], columns="model", values="mse")
+        tab = s.groupby("model")[["mse", f"mse_top{TOP_K}", "pearson_delta"]].mean().round(4)
+        tab["n"] = len(piv)
+        for mdl in piv.columns:
+            if mdl == "NoChange":
+                continue
+            d = (piv[mdl] - piv["NoChange"]).dropna()
+            tab.loc[mdl, "better_than_nochange"] = int((d < 0).sum())
+            tab.loc[mdl, "wilcoxon_p"] = round(float(stats.wilcoxon(d).pvalue), 4) if len(d) > 5 else np.nan
+        # The gate reads against this: how much of the reachable improvement over
+        # NoChange, as bounded by the group's own measurement noise, ridge takes.
+        for metric in ("mse", f"mse_top{TOP_K}"):
+            t = s.groupby("model")[metric].mean()
+            reach = t["NoChange"] - t["Ceiling(split-half)"]
+            frac = (t["NoChange"] - t["Ridge"]) / reach if reach > 0 else np.nan
+            tab.loc["Ridge", f"ceiling_frac_{metric}"] = round(float(frac), 3)
+        lines.append(f"\n### {st}  (n = {len(piv)} groups)\n{tab.to_string()}")
+        print(lines[-1])
+    (OUT / "summary.txt").write_text("\n".join(lines), encoding="utf-8")
+    (OUT / "summary.json").write_text(json.dumps(
+        {"z_threshold": Z_THRESHOLD, "top_k": TOP_K, "folds": args.folds, "repeats": args.repeats,
+         "strata": pd.Series(stratum).value_counts().to_dict()}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

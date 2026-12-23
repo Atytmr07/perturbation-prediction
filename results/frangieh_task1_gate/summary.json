@@ -1,0 +1,11 @@
+{
+  "z_threshold": 5.0,
+  "top_k": 3,
+  "folds": 5,
+  "repeats": 3,
+  "strata": {
+    "weak": 650,
+    "pathway": 30,
+    "own_protein": 19
+  }
+}
