@@ -41,12 +41,15 @@ results/cellflow_smoke/
 results/cellflow_sweep/*/folds/
 # separate git dir of the private notes repository
 .git-notes/
-# MIDAS runs: keep only the small summary tables
-results/midas/**/*.npy
-results/midas/**/*.pt
-results/midas/**/*.pkl
-results/midas/**/ckpt/
-results/midas/**/model/
+# MIDAS runs: keep only the small summary tables. The patterns cover every
+# results/ subdirectory, not just results/midas/, because each new experiment
+# directory would otherwise have to remember to add itself (a timing run of
+# two epochs already writes 100 MB per checkpoint).
+results/**/*.npy
+results/**/*.pt
+results/**/*.pkl
+results/**/ckpt/
+results/**/model/
 results/midas/**/features.json
 results/midas/**/trans_index.json
 results/midas/smoke/

@@ -1,0 +1,29 @@
+{
+  "cells": 149799,
+  "cells_per_group": 300,
+  "rna_only_cells": 51250,
+  "hidden_knockouts": [
+    "AEBP1",
+    "APOE",
+    "C19orf48",
+    "CITED1",
+    "EEA1",
+    "FBL",
+    "LGALS3",
+    "LRPAP1",
+    "PAICS",
+    "PROS1",
+    "SLIRP",
+    "SMAD3",
+    "TM4SF1",
+    "XAGE1A"
+  ],
+  "n_hvg": 4000,
+  "n_adt": 20,
+  "batch_size": 256,
+  "threads": 12,
+  "parameters": 8563107,
+  "epochs_timed": 2,
+  "seconds_per_epoch": 21.1,
+  "hours_for_200_epochs": 1.17
+}
