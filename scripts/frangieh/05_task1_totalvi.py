@@ -28,13 +28,27 @@ what "this batch did not measure protein" means to totalVI. Prediction then asks
 for those cells with `transform_batch` set to the Full batch, i.e. decode them as
 if they had been measured there.
 
-UNVERIFIED, CHECK ON THE FIRST RUN: that totalVI masks an all-zero protein panel
-per batch rather than fitting it as a real zero. The constructor's
-`override_missing_proteins` flag implies such detection, but this script does not
-assume it: --probe prints what the model registered and the protein values it
-returns for hidden against training cells. If the hidden cells come back at or
-near zero, the masking did not happen and the run is void; see --probe output
-before trusting any number from a long run.
+Masking is real: `scvi/data/fields/_protein.py::_get_batch_mask_protein_data`
+defines a protein as absent in a batch when it is all-zero there, and the mask is
+taken out of the reconstruction loss. --probe still checks it, because the design
+rests on it.
+
+The classifier is the sharper risk. When a panel is all-zero in some batch,
+totalVI switches its adversarial classifier on by itself. The batch trap of
+03_task1_midas.py therefore fires here automatically: if the RNA-only batch held
+only the held-out knockouts, "batch" and "held-out knockout" would be the same
+variable and the classifier would remove the perturbation signal as a technical
+difference. --rna-only-frac is a requirement, not a precaution, and the script
+refuses a run that sets it to zero.
+
+So --probe reports two things, and the second is the one that decides whether a
+run is usable:
+  1. Do the hidden cells decode to non-zero protein at all (masking worked)?
+  2. Is their *response* suppressed relative to the training knockouts sharing
+     their batch? Both groups are hidden, so a gap between them cannot be the
+     hiding; it is the signature of the classifier. Decoding above zero is not
+     sufficient, because the classifier removes a signal rather than flattening a
+     profile.
 
 Usage:
     .venv-models/bin/python scripts/frangieh/05_task1_totalvi.py --fold 0 --probe --smoke
@@ -114,6 +128,30 @@ def select_hvgs(X, mask, k: int, force: np.ndarray | None = None) -> np.ndarray:
     if force is not None:
         keep |= set(np.asarray(force).tolist())
     return np.sort(np.fromiter(keep, int, len(keep)))
+
+
+def delta_ratio(o: pd.DataFrame, Mpred: np.ndarray, Mtrue: np.ndarray,
+                hidden_kos: set[str]) -> tuple[dict[str, float], dict[str, int]]:
+    """Predicted over measured delta magnitude, median across groups, split by whether
+    the knockout is the held-out one or a training knockout sharing its batch.
+
+    Both are hidden from the model, so a gap between the two is not the hiding: it is
+    what the adversarial classifier looks like when it removes the perturbation along
+    with the batch. `o` indexes both matrices; rows must already be aligned.
+    """
+    ctrl_p = {r.cell_type: Mpred[i] for i, r in o.iterrows() if r.perturbation == "control"}
+    ctrl_t = {r.cell_type: Mtrue[i] for i, r in o.iterrows() if r.perturbation == "control"}
+    ratios: dict[str, list[float]] = {"hidden": [], "trainko_in_batch": []}
+    for i, r in o.iterrows():
+        if r.perturbation == "control" or r.cell_type not in ctrl_p:
+            continue
+        mt = float(np.mean(np.abs(Mtrue[i] - ctrl_t[r.cell_type])))
+        if mt <= 0:
+            continue
+        mp = float(np.mean(np.abs(Mpred[i] - ctrl_p[r.cell_type])))
+        ratios["hidden" if r.perturbation in hidden_kos else "trainko_in_batch"].append(mp / mt)
+    med = {k: (float(np.median(v)) if v else float("nan")) for k, v in ratios.items()}
+    return med, {k: len(v) for k, v in ratios.items()}
 
 
 def main():
@@ -211,6 +249,19 @@ def main():
     scvi.model.TOTALVI.setup_anndata(adata, protein_expression_obsm_key="protein",
                                      batch_key="batch")
     model = scvi.model.TOTALVI(adata, n_latent=args.n_latent)
+    # totalVI turns its adversarial classifier on by itself when a panel is all-zero in
+    # some batch (_totalvi.py sets _use_adversarial_classifier in that case). That makes
+    # the batch trap of 03_task1_midas.py mandatory here rather than a precaution: if the
+    # RNA-only batch were made of held-out knockouts alone, the classifier would have
+    # "batch" and "held-out knockout" as the same variable and would remove the
+    # perturbation signal as a technical difference. Hence the refusal below.
+    adv = bool(getattr(model, "_use_adversarial_classifier", False))
+    print(f"adversarial classifier: {adv}")
+    if adv and args.rna_only_frac <= 0:
+        raise SystemExit(
+            "totalVI enabled its adversarial classifier and --rna-only-frac is 0, so the "
+            "RNA-only batch holds held-out knockouts only. The classifier would then erase "
+            "the perturbation signal as a batch effect. Use --rna-only-frac > 0.")
     if args.probe:
         # What did totalVI decide about the zeroed panel? With per-batch masking the
         # RNA-only batch should be recorded as missing protein. The attribute name has
@@ -282,7 +333,45 @@ def main():
                              "real zero, not masked. Do not score this run.")
 
     # Pseudobulk in the gate's space: group = perturbation x condition, mean CLR.
-    o_tr, Mt = pseudobulk_sparse(pred_clr, obs.iloc[ro_idx].reset_index(drop=True), gate.MIN_CELLS)
+    obs_ro = obs.iloc[ro_idx].reset_index(drop=True)
+    o_tr, Mt = pseudobulk_sparse(pred_clr, obs_ro, gate.MIN_CELLS)
+
+    # Second probe, and the one that decides whether a run is usable. Decoding above
+    # zero is not enough: the adversarial classifier removes a signal rather than
+    # flattening a profile, so the question is whether the *response* of the hidden
+    # groups is suppressed relative to the training knockouts sharing their batch.
+    # Both are hidden from the model, so a gap between them cannot be explained by the
+    # hiding itself. Measured here as the ratio of predicted to measured delta
+    # magnitude, per group, against the control of the same condition.
+    if args.probe:
+        o_true, Mtrue = pseudobulk_sparse(prot_true_clr[ro_idx], obs_ro, gate.MIN_CELLS)
+        if not o_true[KEYS].equals(o_tr[KEYS]):
+            raise SystemExit("predicted and measured pseudobulk rows are not aligned")
+        med, counts = delta_ratio(o_tr, Mt, Mtrue, hidden_kos)
+        align["delta_ratio_median"] = med
+        align["delta_ratio_n"] = counts
+        align["adversarial_classifier"] = adv
+        print("probe (response): predicted/measured delta magnitude, median per group",
+              json.dumps({"median": med, "n": counts}))
+        h, t = med["hidden"], med["trainko_in_batch"]
+        # A floor as well as a comparison. If the training knockouts in the batch are
+        # themselves near-flat, the translation carries almost no response for anyone and
+        # the comparison above has nothing to compare: both sides are small and their
+        # ratio looks reassuring. Masking that fails partially lands exactly here, so the
+        # non-zero check earlier does not cover it.
+        if t == t and t < 0.3:
+            print(f"WARNING: the training knockouts in the RNA-only batch reach only "
+                  f"{t:.2f} of their measured delta magnitude. The translation is carrying "
+                  f"little response for anyone, so the hidden/training comparison below is "
+                  f"not informative. Check the masking before scoring this run.")
+        if h == h and t == t and t > 0 and h < 0.5 * t:
+            # Not an exit: the threshold is a judgement the team has to make, and the
+            # number is more informative than a verdict. But it must not pass unseen.
+            print(f"WARNING: the hidden groups' response is {h / t:.2f} of the training "
+                  f"knockouts' in the same batch. That is the signature of the adversarial "
+                  f"classifier removing the perturbation along with the batch. Raise "
+                  f"--rna-only-frac or reconsider the batch design before scoring this run.")
+
     np.savez_compressed(out / "translated_pseudobulk.npz",
                         obs=o_tr.to_records(index=False), clr=Mt,
                         prots=np.array(prot_names), hidden=np.array(sorted(hidden_kos)))
