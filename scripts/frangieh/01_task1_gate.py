@@ -107,6 +107,22 @@ def build():
     print(f"{CACHE}  groups={len(o)}  genes={len(genes)}  proteins={len(prots)}")
 
 
+def strata(o: pd.DataFrame, Dp: np.ndarray, prots: list[str], sd: np.ndarray):
+    """Effect-size stratum of every perturbed group, fixed before the run.
+
+    A group counts as having a pronounced effect if any protein moves more than
+    Z_THRESHOLD standard errors of the group mean. Among those, `own_protein`
+    means the knockout's own gene product is in the panel. Returned alongside the
+    flag so that other scripts score in exactly these strata instead of redefining
+    them.
+    """
+    se = sd[None, :] / np.sqrt(o["n_cells"].to_numpy()[:, None])
+    strong = (np.abs(Dp / se) > Z_THRESHOLD).any(axis=1)
+    own = {ADT_GENE.get(p) for p in prots}
+    is_own = np.array([g in own for g in o["perturbation"]])
+    return strong, np.where(~strong, "weak", np.where(is_own, "own_protein", "pathway"))
+
+
 def deltas(obs: pd.DataFrame, M: np.ndarray):
     """Group minus the control of the same condition. Returns the perturbed rows only."""
     ctrl = {r.cell_type: M[i] for i, r in obs.iterrows() if r.perturbation == "control"}
@@ -123,15 +139,17 @@ def fit_ridge(Xtr, Ytr, groups, seed, score_on=None):
     reference to fit noise and hands the gate an artificially weak bar. Using the
     effect-size flag of *training* groups is not leakage.
     """
-    # The upper end is bounded by the number of training groups, not by the grid.
-    grid_pcs = [n for n in (10, 20, 40, 80, 160, 320) if n < min(Xtr.shape)]
-    cv = GroupKFold(n_splits=3)
-    # PCA components are ordered, so fit once per split at the largest size and
-    # slice; refitting per (n_pcs, alpha) would be twelve times the work.
     if score_on is None:
         score_on = np.ones(len(Xtr), bool)
+    inner = list(GroupKFold(n_splits=3).split(Xtr, Ytr, groups))
+    # The upper end is bounded by the smallest inner training set, not by the grid:
+    # with few outer folds a group count below 320 is reached inside the CV first.
+    cap = min(min(len(itr) for itr, _ in inner), Xtr.shape[1])
+    grid_pcs = [n for n in (10, 20, 40, 80, 160, 320) if n < cap]
+    # PCA components are ordered, so fit once per split at the largest size and
+    # slice; refitting per (n_pcs, alpha) would be twelve times the work.
     splits = []
-    for itr, ite in cv.split(Xtr, Ytr, groups):
+    for itr, ite in inner:
         p = PCA(n_components=max(grid_pcs), random_state=seed).fit(Xtr[itr])
         sel = score_on[ite]
         if not sel.any():
@@ -155,7 +173,13 @@ def main():
     ap.add_argument("--report", action="store_true", help="re-summarise per_group.csv without refitting")
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--repeats", type=int, default=3)
+    ap.add_argument("--tag", default="", help="suffix for the output directory, to keep a "
+                                             "second protocol out of the pre-registered one")
+    ap.add_argument("--fold-file", default="", help="knockout -> fold map; written if absent, "
+                                                   "read if present. Only with --repeats 1, so "
+                                                   "another model can be held to the same split.")
     args = ap.parse_args()
+    out_dir = Path(str(OUT) + (f"_{args.tag}" if args.tag else ""))
     if args.build or not CACHE.exists():
         build()
         if args.build:
@@ -172,13 +196,7 @@ def main():
     o, Dr = deltas(obs, z["rna"])
     _, Dp = deltas(obs, z["prot"])
 
-    # Effect size, fixed before the run: a group counts as having a pronounced
-    # effect if any protein moves more than Z_THRESHOLD standard errors.
-    se = sd[None, :] / np.sqrt(o["n_cells"].to_numpy()[:, None])
-    strong = (np.abs(Dp / se) > Z_THRESHOLD).any(axis=1)
-    own = np.array([ADT_GENE.get(p) for p in prots])
-    is_own = np.array([g in own for g in o["perturbation"]])
-    stratum = np.where(~strong, "weak", np.where(is_own, "own_protein", "pathway"))
+    strong, stratum = strata(o, Dp, prots, sd)
     print(pd.Series(stratum).value_counts().to_string(), "\n")
 
     # Split-half reference. Every model is scored against the SAME truth, half B,
@@ -192,12 +210,27 @@ def main():
     ka = {k: i for i, k in enumerate(oa[KEYS].itertuples(index=False, name=None))}
     kb = {k: i for i, k in enumerate(ob[KEYS].itertuples(index=False, name=None))}
 
+    fold_file = Path(args.fold_file) if args.fold_file else None
+    if fold_file is not None and args.repeats != 1:
+        raise SystemExit("--fold-file needs --repeats 1: one map cannot stand for several repeats")
+
     rows = []
     for rep in ([] if args.report else range(args.repeats)):
         ko = o["perturbation"].to_numpy()
         rng = np.random.default_rng(rep)
         uniq = np.array(sorted(set(ko)))
-        fold_of = dict(zip(uniq, rng.permutation(len(uniq)) % args.folds))
+        if fold_file is not None and fold_file.exists():
+            fold_of = {k: int(v) for k, v in json.loads(fold_file.read_text())["fold_of"].items()}
+            missing = set(uniq) - set(fold_of)
+            if missing:
+                raise SystemExit(f"{fold_file} does not cover {len(missing)} knockouts")
+        else:
+            fold_of = {k: int(v) for k, v in zip(uniq, rng.permutation(len(uniq)) % args.folds)}
+            if fold_file is not None:
+                fold_file.parent.mkdir(parents=True, exist_ok=True)
+                fold_file.write_text(json.dumps({"folds": args.folds, "seed": rep,
+                                                 "fold_of": fold_of}, indent=1))
+                print(f"wrote {fold_file}")
         folds = np.array([fold_of[k] for k in ko])
         for f in range(args.folds):
             te, tr = folds == f, folds != f
@@ -242,12 +275,12 @@ def main():
                          "stratum": stratum[i], "model": name, "n_pcs": n_pcs, "alpha": alpha}
                     r.update(condition_metrics(pv, truth, np.zeros(Dp.shape[1]), top_k=TOP_K))
                     rows.append(r)
-    OUT.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
     if args.report:
-        res = pd.read_csv(OUT / "per_group.csv")
+        res = pd.read_csv(out_dir / "per_group.csv")
     else:
         res = pd.DataFrame(rows)
-        res.to_csv(OUT / "per_group.csv", index=False)
+        res.to_csv(out_dir / "per_group.csv", index=False)
 
     # Average over repeats and over the conditions of one knockout. The three
     # conditions of a knockout are not independent samples, so the paired test
@@ -282,8 +315,8 @@ def main():
             tab.loc["Ridge", f"ceiling_frac_{metric}"] = round(float(frac), 3)
         lines.append(f"\n### {st}  (n = {len(piv)} groups)\n{tab.to_string()}")
         print(lines[-1])
-    (OUT / "summary.txt").write_text("\n".join(lines), encoding="utf-8")
-    (OUT / "summary.json").write_text(json.dumps(
+    (out_dir / "summary.txt").write_text("\n".join(lines), encoding="utf-8")
+    (out_dir / "summary.json").write_text(json.dumps(
         {"z_threshold": Z_THRESHOLD, "top_k": TOP_K, "folds": args.folds, "repeats": args.repeats,
          "strata": pd.Series(stratum).value_counts().to_dict()}, indent=2))
 
