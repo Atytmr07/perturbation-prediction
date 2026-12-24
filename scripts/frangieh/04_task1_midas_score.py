@@ -1,5 +1,10 @@
 """Score the MIDAS folds in the gate's own table and merge them with the linear references.
 
+Also scores any other model that writes the same translated_pseudobulk.npz: pass
+--midas-dir and --model-name (05_task1_totalvi.py writes that format, so
+`--midas-dir results/frangieh_task1_totalvi --model-name totalVI --tag totalvi`
+scores it). The defaults are unchanged, so the MIDAS command line stays as it was.
+
 Reads translated_pseudobulk.npz from each fold of 03_task1_midas.py, turns it into
 the same rows the gate writes (one per group x model, metrics from
 pertbench.metrics.condition_metrics), appends the linear references scored on the
@@ -8,11 +13,11 @@ the gate itself, so the go/no-go rule is read off the same code as before:
 
     .venv/Scripts/python scripts/frangieh/01_task1_gate.py --report --tag midas
 
-Two MIDAS variants, as fixed in 03_task1_midas.py:
-    MIDAS_tt  translated group minus translated control of the same condition.
-              The gate entry: it cancels MIDAS's own offset the way a measured
+Two variants per model, as fixed in 03_task1_midas.py (<M> is --model-name):
+    <M>_tt    translated group minus translated control of the same condition.
+              The gate entry: it cancels the model's own offset the way a measured
               delta cancels the control.
-    MIDAS     translated group minus the *measured* control pseudobulk of the gate
+    <M>       translated group minus the *measured* control pseudobulk of the gate
               cache, which is built from every control cell, not the subsample.
 """
 
@@ -45,6 +50,8 @@ def main():
     ap.add_argument("--midas-dir", default=str(MIDAS_DIR))
     ap.add_argument("--ridge-csv", default=str(ROOT / "results" /
                                                "frangieh_task1_gate_midas3fold" / "per_group.csv"))
+    ap.add_argument("--model-name", default="MIDAS",
+                    help="name the two variants are reported under: <name> and <name>_tt")
     ap.add_argument("--tag", default="midas")
     args = ap.parse_args()
 
@@ -83,9 +90,9 @@ def main():
             truth = truth_of[key]
             preds = {}
             if cond in ctrl_trans:
-                preds["MIDAS_tt"] = v - ctrl_trans[cond]
+                preds[f"{args.model_name}_tt"] = v - ctrl_trans[cond]
             if cond in ctrl_meas:
-                preds["MIDAS"] = v - ctrl_meas[cond]
+                preds[args.model_name] = v - ctrl_meas[cond]
             for name, pv in preds.items():
                 r = {"repeat": 0, "fold": f, "perturbation": pert, "condition": cond,
                      "stratum": stratum_of[key], "model": name, "n_pcs": np.nan, "alpha": np.nan}
@@ -93,7 +100,7 @@ def main():
                 rows.append(r)
     mid = pd.DataFrame(rows)
     if mid.empty:
-        raise SystemExit("no MIDAS rows: check that the folds cover held-out knockouts")
+        raise SystemExit(f"no {args.model_name} rows: check that the folds cover held-out knockouts")
 
     ridge = pd.read_csv(args.ridge_csv)
     both = pd.concat([ridge, mid], ignore_index=True)
@@ -102,7 +109,8 @@ def main():
     # references alone, or the comparison is between different group sets. TargetGene
     # and OwnProteinMean are deliberately excluded from the requirement: they exist
     # only for knockouts whose own protein is in the panel.
-    core = ["NoChange", "OtherMean", "Ridge", "SplitHalf", "MIDAS", "MIDAS_tt"]
+    core = ["NoChange", "OtherMean", "Ridge", "SplitHalf",
+            args.model_name, f"{args.model_name}_tt"]
     cov = both[both.model.isin(core)].groupby(["perturbation", "condition"])["model"].nunique()
     keep = set(cov[cov == len(core)].index)
     both = both[[tuple(x) in keep for x in
