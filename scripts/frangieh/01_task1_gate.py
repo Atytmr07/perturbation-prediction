@@ -305,14 +305,21 @@ def main():
             tab.loc[mdl, "better_than_nochange"] = int((d < 0).sum())
             tab.loc[mdl, "wilcoxon_p"] = round(float(stats.wilcoxon(d).pvalue), 4) if len(d) > 5 else np.nan
         # The gate reads against this: how much of the reachable improvement over
-        # NoChange, as bounded by the group's own measurement noise, ridge takes.
+        # NoChange, as bounded by the group's own measurement noise, a model takes.
+        # Printed for every model, so a later entrant's share is on the same scale
+        # as ridge's and lands in summary.txt rather than in a one-off calculation.
         for metric in ("mse", f"mse_top{TOP_K}"):
             t = s.groupby("model")[metric].mean()
-            if "SplitHalf" not in t or "Ridge" not in t:
+            if "SplitHalf" not in t or "NoChange" not in t:
                 continue
             reach = t["NoChange"] - t["SplitHalf"]
-            frac = (t["NoChange"] - t["Ridge"]) / reach if reach > 0 else np.nan
-            tab.loc["Ridge", f"ceiling_frac_{metric}"] = round(float(frac), 3)
+            if not reach > 0:
+                continue
+            for mdl in t.index:
+                if mdl in ("NoChange", "SplitHalf"):
+                    continue
+                frac = (t["NoChange"] - t[mdl]) / reach
+                tab.loc[mdl, f"ceiling_frac_{metric}"] = round(float(frac), 3)
         lines.append(f"\n### {st}  (n = {len(piv)} groups)\n{tab.to_string()}")
         print(lines[-1])
     (out_dir / "summary.txt").write_text("\n".join(lines), encoding="utf-8")
