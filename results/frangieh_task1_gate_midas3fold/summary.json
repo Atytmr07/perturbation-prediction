@@ -3,6 +3,14 @@
   "top_k": 3,
   "folds": 3,
   "repeats": 1,
+  "folds_in_table": [
+    0,
+    1,
+    2
+  ],
+  "repeats_in_table": [
+    0
+  ],
   "strata": {
     "weak": 650,
     "pathway": 30,

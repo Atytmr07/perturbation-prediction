@@ -324,7 +324,12 @@ def main():
         print(lines[-1])
     (out_dir / "summary.txt").write_text("\n".join(lines), encoding="utf-8")
     (out_dir / "summary.json").write_text(json.dumps(
-        {"z_threshold": Z_THRESHOLD, "top_k": TOP_K, "folds": args.folds, "repeats": args.repeats,
+        # --report reads a table someone else may have written, so the folds and
+        # repeats it actually holds are recorded, not this invocation's defaults.
+        {"z_threshold": Z_THRESHOLD, "top_k": TOP_K,
+         "folds": args.folds, "repeats": args.repeats,
+         "folds_in_table": sorted(int(f) for f in res["fold"].unique()),
+         "repeats_in_table": sorted(int(r) for r in res["repeat"].unique()),
          "strata": pd.Series(stratum).value_counts().to_dict()}, indent=2))
 
 
