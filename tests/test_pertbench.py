@@ -413,6 +413,9 @@ def test_probe_warns_when_it_measured_nothing():
     assert "did not measure trainko_in_batch" in silent[0]
     assert "about 18 cells" in silent[0]           # 60 x 0.3, against MIN_CELLS = 30
     assert "--cells-per-group 150" in silent[0]    # the floor that measures it properly
+    # and it does not quote the hidden side's own number: with nothing to compare it
+    # against, printing it next to a warning is how an unusable figure gets read as a result
+    assert "13.5" not in silent[0]
 
     # the same numbers, measured: the classifier signature must be reported
     caught = mod.probe_warnings({"hidden": 0.11, "trainko_in_batch": 1.0},
