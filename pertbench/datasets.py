@@ -134,6 +134,95 @@ def frangieh2021(n_hvg: int = 2000) -> PerturbData:
                   n_hvg, set(obs["perturbation"]), mask)
 
 
+def martin_rufino2025(files: dict, perturbation_key: str = "perturbation",
+                      timepoint_key: str = "timepoint", control_label: str = "control",
+                      cell_type_key: str | None = None, donor_key: str | None = None,
+                      single_guide_key: str | None = None, n_hvg: int = 2000,
+                      n_peaks: int = 5000, max_cells_per_group: int | None = 500,
+                      seed: int = 0) -> PerturbData:
+    """Perturb-multiome in human HSPCs (Martin-Rufino et al., Science 2025): RNA + ATAC.
+
+    The only dataset here in which RNA and chromatin accessibility are measured in the
+    **same cell**, which makes it the dataset for the RNA-to-ATAC direction of Task 1.
+    Published design: a pooled CRISPR screen with 19 transcription-factor knockouts
+    sampled at four timepoints, about 137,000 cells (GEO GSE274113).
+
+    `cell_type` holds the timepoint, so unseen_context asks for the response at a
+    sampling point the model has not seen, and the perturbation x context grid of
+    Task 2 is knockout x timepoint. Pass `cell_type_key` to put the haematopoietic
+    cell type in the context as well, as "<cell type>|<timepoint>".
+
+    files: {"rna": name, "atac": name}, both under data/. Barcodes are intersected
+    rather than assumed aligned.
+
+    The column names are parameters rather than constants because the processed
+    object's cell-level annotations have not been read yet: the GEO sample titles
+    carry only a replicate number, so the timepoint has to come from inside the
+    object. Fill them from the inspect step.
+
+    `n_peaks` and `max_cells_per_group` exist for memory, not for science: the
+    processed object is about 31 GB and `PerturbData` holds dense matrices, so the
+    defaults keep a cell-level object small enough to work with. Raise both for a
+    real run and say what was used.
+
+    Feature selection runs on every cell passed, as in frangieh2021. That is not
+    the leakage rule being relaxed: the Task 1 scripts select their own HVGs from
+    the cells that are not hidden, which is where the rule is enforced.
+
+    NOT YET RUN ON THE REAL FILE. The frangieh2021 loader was also written against
+    fake data and the real file produced two surprises (a forced-target count above
+    n_hvg, and condition labels carrying a prefix), so treat the defaults here as
+    unverified until a run on the real object reports otherwise.
+    """
+    for key in ("rna", "atac"):
+        if key not in files:
+            raise ValueError(f"files needs an '{key}' entry; got {sorted(files)}")
+    rna, atac = (_read(files[k]) for k in ("rna", "atac"))
+    shared = rna.obs_names.intersection(atac.obs_names)
+    if len(shared) == 0:
+        raise ValueError("Martin-Rufino RNA and ATAC files share no cell barcodes")
+    rna, atac = rna[shared], atac[shared]
+    o = rna.obs
+
+    pert = o[perturbation_key].astype(str)
+    pert = pert.where(pert != str(control_label), "control")
+    tp = o[timepoint_key].astype(str)
+    tp = tp.where(~tp.str.fullmatch(r"\d+"), "t" + tp)            # "2" -> "t2", "day2" stays
+    context = tp if cell_type_key is None else o[cell_type_key].astype(str) + "|" + tp
+    obs = pd.DataFrame({"perturbation": pert.to_numpy(), "cell_type": context.to_numpy(),
+                        "donor": (o[donor_key].astype(str).to_numpy() if donor_key else "pooled")})
+
+    mask = np.ones(len(obs), bool)
+    if single_guide_key is not None:
+        if single_guide_key not in o:
+            raise ValueError(f"{single_guide_key} is not a column of the RNA file")
+        mask &= (o[single_guide_key].to_numpy() <= 1)
+    if max_cells_per_group:
+        rng = np.random.default_rng(seed)
+        capped = np.zeros(len(obs), bool)
+        for _, idx in obs[mask].groupby(["perturbation", "cell_type"], observed=True).indices.items():
+            rows = np.flatnonzero(mask)[idx]
+            capped[rows if len(rows) <= max_cells_per_group
+                   else rng.choice(rows, max_cells_per_group, replace=False)] = True
+        mask = capped
+
+    rna_names = list(map(str, rna.var_names))
+    # The knockout targets are forced in: without its own transcript in the input the
+    # model cannot see the knockdown, and for the RNA-to-ATAC direction that transcript
+    # is where the perturbation enters.
+    xr, rna_names = _sparse_log1p_cp10k_hvg(rna.X[mask], rna_names, n_hvg,
+                                            set(obs["perturbation"]) - {"control"})
+    xa, keep = _sparse_norm_select(atac.X[mask], "binary_log1p_cp10k", n_peaks)
+    atac_names = np.asarray(atac.var_names.astype(str))
+    atac_names = list(atac_names[keep] if keep is not None else atac_names)
+
+    perts = sorted(set(obs["perturbation"][mask]) - {"control"})
+    return PerturbData(X={"rna": xr.astype(np.float32), "atac": _dense(xa).astype(np.float32)},
+                       obs=obs[mask].reset_index(drop=True),
+                       var={"rna": rna_names, "atac": atac_names},
+                       pert_meta=pd.DataFrame({"perturbation": perts, "target_gene": perts}))
+
+
 def _sparse_norm_select(X, kind: str, n_top: int | None):
     """Normalise a cells x features count matrix sparsely and keep the n_top most variable features."""
     import scipy.sparse as sp

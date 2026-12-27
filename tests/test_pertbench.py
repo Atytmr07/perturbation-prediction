@@ -257,3 +257,85 @@ def test_frangieh_paired_loader_rejects_disjoint_files(tmp_path, monkeypatch):
     monkeypatch.setattr(datasets, "DATA", tmp_path)
     with pytest.raises(ValueError, match="share no cell barcodes"):
         datasets.frangieh2021(n_hvg=20)
+
+
+def _fake_martin_rufino(tmp_path, seed=0):
+    """RNA and ATAC on the same cells, shuffled, each with a cell the other lacks.
+
+    ATAC counts are deliberately above one, so that binarisation is observable in the
+    output rather than assumed.
+    """
+    import anndata as ad
+    import pandas as pd
+    import scipy.sparse as sp
+    rng = np.random.default_rng(seed)
+    perts = ["non-targeting", "GATA1", "SPI1", "TAL1"]
+    tps = ["2", "4", "6", "8"]
+    rows = [(p, t, "HSC" if i % 2 else "MPP", 1 if p != "non-targeting" else 0)
+            for p in perts for t in tps for i in range(12)]
+    obs = pd.DataFrame(rows, columns=["perturbation", "timepoint", "celltype", "nguides"])
+    obs.loc[rng.choice(len(obs), 8, replace=False), "nguides"] = 2   # multi-guide, droppable
+    obs.index = [f"cell{i}" for i in range(len(obs))]
+    for name, nf, extra, atac in [("MR2025_RNA.h5ad", 60, "rna_only_cell", False),
+                                  ("MR2025_ATAC.h5ad", 40, "atac_only_cell", True)]:
+        o = pd.concat([obs, obs.iloc[[0]].rename(index={obs.index[0]: extra})])
+        o = o.sample(frac=1.0, random_state=seed + nf)               # different order per file
+        X = rng.poisson(3.0 if atac else 1.5, (len(o), nf)).astype(np.float32)
+        a = ad.AnnData(sp.csr_matrix(X), obs=o)
+        a.var_names = ([f"peak{j}" for j in range(nf)] if atac
+                       else [f"g{j}" for j in range(nf - 3)] + ["GATA1", "SPI1", "TAL1"])
+        a.write_h5ad(tmp_path / name)
+    return {"rna": "MR2025_RNA.h5ad", "atac": "MR2025_ATAC.h5ad"}
+
+
+def test_martin_rufino_loader_aligns_cells(tmp_path, monkeypatch):
+    from pertbench import datasets
+    files = _fake_martin_rufino(tmp_path)
+    monkeypatch.setattr(datasets, "DATA", tmp_path)
+    pd_ = datasets.martin_rufino2025(files, control_label="non-targeting",
+                                     single_guide_key="nguides", n_hvg=15, n_peaks=10,
+                                     max_cells_per_group=5)
+
+    assert set(pd_.X) == {"rna", "atac"}
+    n = pd_.X["rna"].shape[0]
+    assert n == pd_.X["atac"].shape[0] == len(pd_.obs)
+    # uncapped, the count pins down both filters: cells present in only one file
+    # are dropped, and so are the 8 multi-guide cells
+    full = datasets.martin_rufino2025(files, control_label="non-targeting",
+                                     single_guide_key="nguides", n_hvg=15, n_peaks=10,
+                                     max_cells_per_group=None)
+    assert len(full.obs) == 4 * 4 * 12 - 8
+    # and without the guide column every single-file cell still goes
+    loose = datasets.martin_rufino2025(files, control_label="non-targeting",
+                                       n_hvg=15, n_peaks=10, max_cells_per_group=None)
+    assert len(loose.obs) == 4 * 4 * 12
+    # the per-group cap holds, and the context is the timepoint
+    assert pd_.obs.groupby(["perturbation", "cell_type"], observed=True).size().max() <= 5
+    assert set(pd_.obs["cell_type"]) == {"t2", "t4", "t6", "t8"}
+    assert set(pd_.obs["donor"]) == {"pooled"}
+    assert "control" in set(pd_.obs["perturbation"])
+    # knockout targets survive HVG selection: without its own transcript the model
+    # cannot see the knockdown
+    assert {"GATA1", "SPI1", "TAL1"} <= set(pd_.var["rna"])
+    assert pd_.X["atac"].shape[1] == len(pd_.var["atac"]) == 10
+    # binarised: every nonzero entry of a cell became 1 and was scaled by the same
+    # library size, so a cell's nonzero values are all equal even though the raw
+    # counts were not
+    for row in pd_.X["atac"]:
+        nz = np.unique(np.round(row[row > 0], 5))
+        assert len(nz) <= 1, nz
+
+
+def test_martin_rufino_loader_rejects_disjoint_files(tmp_path, monkeypatch):
+    import anndata as ad
+    from pertbench import datasets
+    files = _fake_martin_rufino(tmp_path)
+    p = tmp_path / files["atac"]
+    a = ad.read_h5ad(p)
+    a.obs_names = [f"other{i}" for i in range(a.n_obs)]
+    a.write_h5ad(p)
+    monkeypatch.setattr(datasets, "DATA", tmp_path)
+    with pytest.raises(ValueError, match="share no cell barcodes"):
+        datasets.martin_rufino2025(files, control_label="non-targeting", n_hvg=15, n_peaks=10)
+    with pytest.raises(ValueError, match="needs an 'atac' entry"):
+        datasets.martin_rufino2025({"rna": files["rna"]})
