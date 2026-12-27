@@ -154,6 +154,47 @@ def delta_ratio(o: pd.DataFrame, Mpred: np.ndarray, Mtrue: np.ndarray,
     return med, {k: len(v) for k, v in ratios.items()}
 
 
+def probe_warnings(med: dict[str, float], counts: dict[str, int], cells_per_group: int,
+                   rna_only_frac: float, min_cells: int) -> list[str]:
+    """The probe's verdict in words, as a list of warnings; empty when nothing is wrong.
+
+    A pure function because the dangerous case is the quiet one: a median of NaN skips
+    every comparison, so the run reads as clean when in fact nothing was measured. That
+    has to be exercised on fabricated numbers, not only seen in a real run.
+    """
+    out = []
+    h, t = med["hidden"], med["trainko_in_batch"]
+    if min(counts.values()) == 0:
+        empty = " and ".join(k for k, v in counts.items() if v == 0)
+        out.append(
+            f"WARNING: the probe did not measure {empty}: no group of that kind cleared "
+            f"MIN_CELLS = {min_cells}. The pseudobulk is built from the RNA-only cells "
+            f"alone, so at --cells-per-group {cells_per_group} and --rna-only-frac "
+            f"{rna_only_frac} such a group holds about {cells_per_group * rna_only_frac:.0f} "
+            f"cells. This run cannot say whether the response survived; the other checks are "
+            f"silent because the number is missing, not because it passed. Re-run with "
+            f"--cells-per-group {int(1.5 * min_cells / rna_only_frac)} or more.")
+    # A floor as well as a comparison. If the training knockouts in the batch are
+    # themselves near-flat, the translation carries almost no response for anyone and the
+    # comparison has nothing to compare: both sides are small and their ratio looks
+    # reassuring. Masking that fails partially lands exactly here.
+    if t == t and t < 0.3:
+        out.append(
+            f"WARNING: the training knockouts in the RNA-only batch reach only {t:.2f} of "
+            f"their measured delta magnitude. The translation is carrying little response "
+            f"for anyone, so the hidden/training comparison is not informative. Check the "
+            f"masking before scoring this run.")
+    if h == h and t == t and t > 0 and h < 0.5 * t:
+        # Not an exit: the threshold is a judgement the team has to make, and the number is
+        # more informative than a verdict. But it must not pass unseen.
+        out.append(
+            f"WARNING: the hidden groups' response is {h / t:.2f} of the training knockouts' "
+            f"in the same batch. That is the signature of the adversarial classifier removing "
+            f"the perturbation along with the batch. Raise --rna-only-frac or reconsider the "
+            f"batch design before scoring this run.")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fold", type=int, required=True)
@@ -181,6 +222,18 @@ def main():
         args.epochs, args.cells_per_group, args.control_cells = 2, 60, 600
         args.n_hvg = 500
         args.probe = True
+    if args.probe and args.rna_only_frac > 0:
+        # The probe's second number is built from the RNA-only cells alone, so a training
+        # knockout reaches the pseudobulk with about cells-per-group x rna-only-frac cells
+        # and has to clear the gate's MIN_CELLS. --smoke sets 60, which cannot.
+        per_group = args.cells_per_group * args.rna_only_frac
+        if per_group < 1.5 * gate.MIN_CELLS:
+            print(f"NOTE: at --cells-per-group {args.cells_per_group} and --rna-only-frac "
+                  f"{args.rna_only_frac} a training knockout enters the RNA-only batch with "
+                  f"about {per_group:.0f} cells, against MIN_CELLS = {gate.MIN_CELLS}. The "
+                  f"probe's second number will be thin or empty; "
+                  f"--cells-per-group {int(1.5 * gate.MIN_CELLS / args.rna_only_frac)} or more "
+                  f"measures it properly.")
     out = Path(args.out) if args.out else OUT / (f"smoke_fold{args.fold}" if args.smoke
                                                  else f"fold{args.fold}")
     out.mkdir(parents=True, exist_ok=True)
@@ -353,24 +406,9 @@ def main():
         align["adversarial_classifier"] = adv
         print("probe (response): predicted/measured delta magnitude, median per group",
               json.dumps({"median": med, "n": counts}))
-        h, t = med["hidden"], med["trainko_in_batch"]
-        # A floor as well as a comparison. If the training knockouts in the batch are
-        # themselves near-flat, the translation carries almost no response for anyone and
-        # the comparison above has nothing to compare: both sides are small and their
-        # ratio looks reassuring. Masking that fails partially lands exactly here, so the
-        # non-zero check earlier does not cover it.
-        if t == t and t < 0.3:
-            print(f"WARNING: the training knockouts in the RNA-only batch reach only "
-                  f"{t:.2f} of their measured delta magnitude. The translation is carrying "
-                  f"little response for anyone, so the hidden/training comparison below is "
-                  f"not informative. Check the masking before scoring this run.")
-        if h == h and t == t and t > 0 and h < 0.5 * t:
-            # Not an exit: the threshold is a judgement the team has to make, and the
-            # number is more informative than a verdict. But it must not pass unseen.
-            print(f"WARNING: the hidden groups' response is {h / t:.2f} of the training "
-                  f"knockouts' in the same batch. That is the signature of the adversarial "
-                  f"classifier removing the perturbation along with the batch. Raise "
-                  f"--rna-only-frac or reconsider the batch design before scoring this run.")
+        for line in probe_warnings(med, counts, args.cells_per_group,
+                                   args.rna_only_frac, gate.MIN_CELLS):
+            print(line)
 
     np.savez_compressed(out / "translated_pseudobulk.npz",
                         obs=o_tr.to_records(index=False), clr=Mt,

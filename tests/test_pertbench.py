@@ -309,8 +309,11 @@ def test_martin_rufino_loader_aligns_cells(tmp_path, monkeypatch):
     loose = datasets.martin_rufino2025(files, control_label="non-targeting",
                                        n_hvg=15, n_peaks=10, max_cells_per_group=None)
     assert len(loose.obs) == 4 * 4 * 12
-    # the per-group cap holds, and the context is the timepoint
-    assert pd_.obs.groupby(["perturbation", "cell_type"], observed=True).size().max() <= 5
+    # the per-group cap holds for the knockouts, while the controls keep their cells
+    size = pd_.obs.groupby(["perturbation", "cell_type"], observed=True).size()
+    assert size[size.index.get_level_values(0) != "control"].max() <= 5
+    assert size["control"].min() > 5
+    # the context is the timepoint
     assert set(pd_.obs["cell_type"]) == {"t2", "t4", "t6", "t8"}
     assert set(pd_.obs["donor"]) == {"pooled"}
     assert "control" in set(pd_.obs["perturbation"])
@@ -339,3 +342,91 @@ def test_martin_rufino_loader_rejects_disjoint_files(tmp_path, monkeypatch):
         datasets.martin_rufino2025(files, control_label="non-targeting", n_hvg=15, n_peaks=10)
     with pytest.raises(ValueError, match="needs an 'atac' entry"):
         datasets.martin_rufino2025({"rna": files["rna"]})
+
+
+def test_martin_rufino_loader_rejects_repeated_barcodes(tmp_path, monkeypatch):
+    """Repeated barcodes used to surface as pandas' InvalidIndexError, which does not
+    say which file is at fault. GSE274113 pools timepoints and replicates, so an
+    unsuffixed barcode collision is the likely case, not an exotic one."""
+    import anndata as ad
+    from pertbench import datasets
+    files = _fake_martin_rufino(tmp_path)
+    p = tmp_path / files["atac"]
+    a = ad.read_h5ad(p)
+    names = list(a.obs_names)
+    names[1] = names[0]                      # the same cell twice
+    a.obs_names = names
+    a.write_h5ad(p)
+    monkeypatch.setattr(datasets, "DATA", tmp_path)
+    with pytest.raises(ValueError, match="the atac file repeats cell barcodes"):
+        datasets.martin_rufino2025(files, control_label="non-targeting", n_hvg=15, n_peaks=10)
+
+
+def test_martin_rufino_loader_spares_controls_and_forces_peaks(tmp_path, monkeypatch):
+    from pertbench import datasets
+    files = _fake_martin_rufino(tmp_path)
+    monkeypatch.setattr(datasets, "DATA", tmp_path)
+    with pytest.warns(UserWarning, match="variance alone"):
+        pd_ = datasets.martin_rufino2025(files, control_label="non-targeting", n_hvg=15,
+                                         n_peaks=10, max_cells_per_group=2,
+                                         max_control_cells=None)
+    size = pd_.obs.groupby(["perturbation", "cell_type"], observed=True).size()
+    # every delta is measured against its condition's control mean, so the control
+    # groups must not be cut down to the knockout groups' size
+    assert size[size.index.get_level_values(0) != "control"].max() <= 2
+    assert size["control"].min() == 12
+
+    # a named peak is kept whatever its variance, which is how the knocked-out loci
+    # will be protected once the annotations are read
+    forced = datasets.martin_rufino2025(files, control_label="non-targeting", n_hvg=15,
+                                        n_peaks=3, force_peaks=["peak39"],
+                                        max_cells_per_group=2)
+    assert "peak39" in forced.var["atac"]
+    assert forced.X["atac"].shape[1] == len(forced.var["atac"]) <= 4
+    with pytest.raises(ValueError, match="none of the 1 given force_peaks"):
+        datasets.martin_rufino2025(files, control_label="non-targeting", n_hvg=15,
+                                   n_peaks=3, force_peaks=["no_such_peak"])
+
+
+def _totalvi_module():
+    """Import 05_task1_totalvi for its pure helpers. scvi is imported inside main, so
+    this works in .venv, where scvi is not installed."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[1] / "scripts" / "frangieh" / "05_task1_totalvi.py"
+    spec = importlib.util.spec_from_file_location("totalvi_run", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_probe_warns_when_it_measured_nothing():
+    """The quiet failure, found in a real run: trainko_in_batch came back n = 0, the
+    medians were NaN, both comparisons were skipped by their own NaN guards, and the run
+    printed nothing at all. A missing measurement must not read as a passing one."""
+    mod = _totalvi_module()
+    nan = float("nan")
+
+    silent = mod.probe_warnings({"hidden": 13.5, "trainko_in_batch": nan},
+                                {"hidden": 40, "trainko_in_batch": 0},
+                                cells_per_group=60, rna_only_frac=0.3, min_cells=30)
+    assert len(silent) == 1
+    assert "did not measure trainko_in_batch" in silent[0]
+    assert "about 18 cells" in silent[0]           # 60 x 0.3, against MIN_CELLS = 30
+    assert "--cells-per-group 150" in silent[0]    # the floor that measures it properly
+
+    # the same numbers, measured: the classifier signature must be reported
+    caught = mod.probe_warnings({"hidden": 0.11, "trainko_in_batch": 1.0},
+                                {"hidden": 40, "trainko_in_batch": 12},
+                                cells_per_group=300, rna_only_frac=0.3, min_cells=30)
+    assert len(caught) == 1 and "adversarial classifier" in caught[0]
+
+    # both sides equally flat: the ratio looks healthy, the floor still fires
+    flat = mod.probe_warnings({"hidden": 0.19, "trainko_in_batch": 0.22},
+                              {"hidden": 40, "trainko_in_batch": 12},
+                              cells_per_group=300, rna_only_frac=0.3, min_cells=30)
+    assert len(flat) == 1 and "little response for anyone" in flat[0]
+
+    # a healthy run says nothing
+    assert mod.probe_warnings({"hidden": 0.9, "trainko_in_batch": 1.0},
+                              {"hidden": 40, "trainko_in_batch": 12},
+                              cells_per_group=300, rna_only_frac=0.3, min_cells=30) == []

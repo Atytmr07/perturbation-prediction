@@ -138,7 +138,9 @@ def martin_rufino2025(files: dict, perturbation_key: str = "perturbation",
                       timepoint_key: str = "timepoint", control_label: str = "control",
                       cell_type_key: str | None = None, donor_key: str | None = None,
                       single_guide_key: str | None = None, n_hvg: int = 2000,
-                      n_peaks: int = 5000, max_cells_per_group: int | None = 500,
+                      n_peaks: int = 5000, force_peaks=None,
+                      max_cells_per_group: int | None = 500,
+                      max_control_cells: int | None = 20000,
                       seed: int = 0) -> PerturbData:
     """Perturb-multiome in human HSPCs (Martin-Rufino et al., Science 2025): RNA + ATAC.
 
@@ -160,6 +162,18 @@ def martin_rufino2025(files: dict, perturbation_key: str = "perturbation",
     carry only a replicate number, so the timepoint has to come from inside the
     object. Fill them from the inspect step.
 
+    `force_peaks` keeps the given peaks whatever their variance, as a list of names
+    or a path to one name per line. Nothing is forced by default, and on binarised
+    CP10k data the top variance goes to the most accessible peaks, so without it there
+    is no guarantee that the peaks at the 19 knocked-out loci survive selection. For
+    the RNA-to-ATAC direction those are the peaks the perturbation acts on. Reporting
+    how many of the 19 loci keep a peak needs the peak annotations, so it waits on the
+    download; `force_peaks` is what the answer plugs into.
+
+    Controls are capped by `max_control_cells`, not by `max_cells_per_group`: every
+    delta is measured against its condition's control mean, so capping controls to a
+    per-group size starves every group at once.
+
     `n_peaks` and `max_cells_per_group` exist for memory, not for science: the
     processed object is about 31 GB and `PerturbData` holds dense matrices, so the
     defaults keep a cell-level object small enough to work with. Raise both for a
@@ -178,6 +192,14 @@ def martin_rufino2025(files: dict, perturbation_key: str = "perturbation",
         if key not in files:
             raise ValueError(f"files needs an '{key}' entry; got {sorted(files)}")
     rna, atac = (_read(files[k]) for k in ("rna", "atac"))
+    for key, a in (("rna", rna), ("atac", atac)):
+        if not a.obs_names.is_unique:
+            dup = list(a.obs_names[a.obs_names.duplicated()][:3])
+            raise ValueError(
+                f"the {key} file repeats cell barcodes, e.g. {dup}. GSE274113 pools four "
+                "timepoints and their replicates, so a barcode alone need not be unique: "
+                "the barcodes have to carry their sample suffix before the two files can "
+                "be aligned on them")
     shared = rna.obs_names.intersection(atac.obs_names)
     if len(shared) == 0:
         raise ValueError("Martin-Rufino RNA and ATAC files share no cell barcodes")
@@ -197,34 +219,48 @@ def martin_rufino2025(files: dict, perturbation_key: str = "perturbation",
         if single_guide_key not in o:
             raise ValueError(f"{single_guide_key} is not a column of the RNA file")
         mask &= (o[single_guide_key].to_numpy() <= 1)
-    if max_cells_per_group:
+    if max_cells_per_group or max_control_cells:
         rng = np.random.default_rng(seed)
         capped = np.zeros(len(obs), bool)
-        for _, idx in obs[mask].groupby(["perturbation", "cell_type"], observed=True).indices.items():
+        groups = obs[mask].groupby(["perturbation", "cell_type"], observed=True).indices
+        for (pert_name, _), idx in groups.items():
             rows = np.flatnonzero(mask)[idx]
-            capped[rows if len(rows) <= max_cells_per_group
-                   else rng.choice(rows, max_cells_per_group, replace=False)] = True
+            cap = max_control_cells if pert_name == "control" else max_cells_per_group
+            capped[rows if not cap or len(rows) <= cap
+                   else rng.choice(rows, cap, replace=False)] = True
         mask = capped
 
-    rna_names = list(map(str, rna.var_names))
     # The knockout targets are forced in: without its own transcript in the input the
     # model cannot see the knockdown, and for the RNA-to-ATAC direction that transcript
-    # is where the perturbation enters.
-    xr, rna_names = _sparse_log1p_cp10k_hvg(rna.X[mask], rna_names, n_hvg,
-                                            set(obs["perturbation"]) - {"control"})
-    xa, keep = _sparse_norm_select(atac.X[mask], "binary_log1p_cp10k", n_peaks)
-    atac_names = np.asarray(atac.var_names.astype(str))
-    atac_names = list(atac_names[keep] if keep is not None else atac_names)
-
+    # is where the perturbation enters. Taken from the cells that survive the filters,
+    # so a knockout the guide filter removed entirely does not keep its transcript.
     perts = sorted(set(obs["perturbation"][mask]) - {"control"})
+    rna_names = list(map(str, rna.var_names))
+    xr, rna_names = _sparse_log1p_cp10k_hvg(rna.X[mask], rna_names, n_hvg, set(perts))
+
+    all_peaks = np.asarray(atac.var_names.astype(str))
+    force_idx: set[int] = set()
+    if force_peaks is not None:
+        wanted = _feature_list(force_peaks)
+        force_idx = {i for i, n in enumerate(all_peaks) if n in wanted}
+        if not force_idx:
+            raise ValueError(f"none of the {len(wanted)} given force_peaks are in {files['atac']}")
+    elif n_peaks and n_peaks < len(all_peaks):
+        warnings.warn("ATAC peaks are being selected on variance alone. On binarised CP10k "
+                      "data that favours the most accessible peaks, so the peaks at the "
+                      "knocked-out loci may not survive. Pass force_peaks once the peak "
+                      "annotations are read.", stacklevel=2)
+    xa, keep = _sparse_norm_select(atac.X[mask], "binary_log1p_cp10k", n_peaks, force_idx)
+    atac_names = list(all_peaks[keep] if keep is not None else all_peaks)
     return PerturbData(X={"rna": xr.astype(np.float32), "atac": _dense(xa).astype(np.float32)},
                        obs=obs[mask].reset_index(drop=True),
                        var={"rna": rna_names, "atac": atac_names},
                        pert_meta=pd.DataFrame({"perturbation": perts, "target_gene": perts}))
 
 
-def _sparse_norm_select(X, kind: str, n_top: int | None):
-    """Normalise a cells x features count matrix sparsely and keep the n_top most variable features."""
+def _sparse_norm_select(X, kind: str, n_top: int | None, force_idx: set[int] | None = None):
+    """Normalise a cells x features count matrix sparsely and keep the n_top most variable
+    features, plus any column in `force_idx` whatever its variance."""
     import scipy.sparse as sp
     X = sp.csr_matrix(X, dtype=np.float32)
     if kind == "binary_log1p_cp10k":   # ATAC peaks: binarise first
@@ -244,7 +280,8 @@ def _sparse_norm_select(X, kind: str, n_top: int | None):
     if n_top and n_top < X.shape[1]:
         mean = np.asarray(X.mean(axis=0)).ravel()
         var = np.asarray(X.multiply(X).mean(axis=0)).ravel() - mean ** 2
-        keep = np.sort(np.argsort(-var)[:n_top])
+        keep = set(np.argsort(-var)[:n_top]) | (force_idx or set())
+        keep = np.sort(np.fromiter(keep, int, len(keep)))
         X = X[:, keep]
     return X, keep
 
