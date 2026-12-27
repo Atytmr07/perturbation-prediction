@@ -1,0 +1,36 @@
+{
+ "measured": "2026-12-28, Atay PC, CPU only, 14 threads",
+ "script": "scripts/frangieh/05_task1_totalvi.py --fold 0 --epochs 1 --probe",
+ "settings": {
+  "cells_per_group": 300,
+  "control_cells": 20000,
+  "n_hvg": 4092,
+  "n_latent_default": true,
+  "batch_size": 256,
+  "rna_only_frac": 0.3
+ },
+ "cells": 202594,
+ "rna_only_cells": 97207,
+ "seconds_per_epoch": 892.3,
+ "fixed_cost_minutes": 6.2,
+ "fixed_cost_note": "load + translate + pseudobulk; does not scale with epochs",
+ "hours_at": {
+  "58": 14.4,
+  "100": 24.8,
+  "200": 49.6
+ },
+ "matched_exposure": {
+  "midas_cells": 82342,
+  "midas_epochs": 143,
+  "midas_cell_visits_m": 11.8,
+  "totalvi_epochs_for_same_visits": 58,
+  "note": "MIDAS n_max 50000 exceeds its per-batch cell count, so its epochs are full passes"
+ },
+ "probe_second_number": {
+  "trainko_in_batch_n": 396,
+  "hidden_n": 235,
+  "median_hidden": 0.511,
+  "median_trainko_in_batch": 0.443,
+  "note": "the comparison forms at 300 cells a group, as the arithmetic predicted; no suppression, but one epoch is weak evidence"
+ }
+}
